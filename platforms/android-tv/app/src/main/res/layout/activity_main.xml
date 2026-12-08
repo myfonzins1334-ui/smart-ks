@@ -167,7 +167,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="SMART KS  •  v1.4.0"
+                android:text="SMART KS  •  v1.5.0"
                 android:letterSpacing="0.14"
                 android:textColor="#A1A1AA"
                 android:textSize="11sp"
@@ -203,7 +203,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:gravity="center"
-                android:text="Open smart-ks-b7us.vercel.app/mylist on your phone or PC,\nenter this MAC address, and send your M3U, M3U Plus, or Xtream list."
+                android:text="Open smart-ks.vercel.app/mylist on your phone or PC,\nenter this MAC address, and send your M3U, M3U Plus, or Xtream list."
                 android:textColor="#A1A1AA"
                 android:textSize="13sp" />
 
