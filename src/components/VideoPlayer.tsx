@@ -496,6 +496,7 @@ export function VideoPlayer({
     ) => {
       let failed = false;
       let codecTriggered = false;
+      let hasMediaInfo = false;
       const failOnce = (decodeError = false) => {
         const videoHasCodecErr =
           decodeError || Boolean(video.error && (video.error.code === 3 || video.error.code === 4));
@@ -540,6 +541,7 @@ export function VideoPlayer({
         };
         player.attachMediaElement(video);
         player.on(mpegts.Events.MEDIA_INFO, (info: unknown) => {
+          hasMediaInfo = true;
           if (cancelled || !info || typeof info !== "object") return;
           const mi = info as { width?: number; height?: number; fps?: number };
           const res = mi.height ? (mi.height >= 2000 ? `4K ${mi.height}p` : `${mi.height}p`) : "Live";
@@ -562,10 +564,18 @@ export function VideoPlayer({
             msg?: string;
           };
           const code = typeof infoObj.code === "number" ? infoObj.code : 0;
+          const detailStr = [
+            typeof errDetail === "string" ? errDetail : "",
+            typeof infoObj.msg === "string" ? infoObj.msg : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
           if (code >= 400) {
             lastHttpErrorCode = code;
-          } else if (typeof errDetail === "string") {
-            const m = errDetail.match(/\b(401|403|404|405|458|459|511|512|513|551)\b/);
+          } else if (detailStr) {
+            const m = detailStr.match(
+              /\b(401|403|404|405|407|458|459|502|503|504|511|512|513|551)\b/
+            );
             if (m) lastHttpErrorCode = Number(m[1]);
           } else if (typeof errType === "string" && /NetworkError/i.test(errType)) {
             lastHttpErrorCode = lastHttpErrorCode || 0;
@@ -587,13 +597,17 @@ export function VideoPlayer({
           }
           const isCodecErr =
             (typeof errType === "string" && /MediaError|MSE|Codec/i.test(errType)) ||
-            (typeof errDetail === "string" && /Codec|SourceBuffer|Demux|MediaError|Audio|Video/i.test(errDetail));
+            Boolean(
+              detailStr &&
+                /Codec|SourceBuffer|Demux|MediaError|Audio|Video|PIPELINE|Append/i.test(detailStr)
+            );
           failOnce(isCodecErr);
         });
         player.load();
         tryAutoPlay(player.play());
 
-        // Stall & decode-crash watchdog: if raw .ts errors or freezes for >9s, reconnect smoothly
+        // Fast Open-GOP & stall watchdog: if MEDIA_INFO arrived yet Chromium MSE sits frozen at readyState=0
+        // for 4.5s, hand over immediately to the universal WASM decoder; if playing freezes for 9s, reconnect.
         let lastTime = video.currentTime;
         let stuckTicks = 0;
         let bootTicks = 0;
@@ -605,12 +619,14 @@ export function VideoPlayer({
           }
           if (video.readyState === 0 && video.videoWidth === 0) {
             bootTicks += 1;
-            if (bootTicks >= 4) {
+            if ((hasMediaInfo && bootTicks >= 3) || bootTicks >= 7) {
+              const codecStall = hasMediaInfo;
               bootTicks = 0;
-              failOnce();
+              failOnce(codecStall);
             }
             return;
           }
+          bootTicks = 0;
           if (video.paused || video.ended) {
             stuckTicks = 0;
             lastTime = video.currentTime;
@@ -618,7 +634,7 @@ export function VideoPlayer({
           }
           if (Math.abs(video.currentTime - lastTime) < 0.05) {
             stuckTicks += 1;
-            if (stuckTicks >= 3) {
+            if (stuckTicks >= 6) {
               stuckTicks = 0;
               failOnce();
             }
@@ -626,7 +642,7 @@ export function VideoPlayer({
             stuckTicks = 0;
             lastTime = video.currentTime;
           }
-        }, 3000);
+        }, 1500);
       } catch {
         failOnce();
       }
@@ -700,10 +716,12 @@ export function VideoPlayer({
       // before falling back immediately to .m3u8 / backup mirror.
       const handleStreamDrop = (decodeError = false) => {
         if (cancelled) return;
+        const hasBackup = idx + 1 < candidates.length;
         const isTransientZapLock = lastHttpErrorCode === 458 && attempt < 6;
         const isHardReject =
           !isTransientZapLock &&
-          [401, 403, 404, 405, 407, 410, 458, 459, 511, 512, 513, 551].includes(lastHttpErrorCode);
+          ([401, 403, 404, 405, 407, 410, 458, 459, 511, 512, 513, 551].includes(lastHttpErrorCode) ||
+            (hasBackup && (lastHttpErrorCode === 502 || lastHttpErrorCode === 504)));
         if (!isTransientZapLock && [401, 403, 404, 405, 407, 410, 511, 512, 513].includes(lastHttpErrorCode)) {
           lockedTargets.add(rawTarget);
         }

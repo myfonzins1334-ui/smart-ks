@@ -184,7 +184,7 @@ async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
   // Tie upstream lifecycle to both connect timeout AND client disconnect signal so
   // max_connections=1 IPTV slots close immediately when the viewer switches channels!
   const upstreamAbort = new AbortController();
-  const connectTimeout = setTimeout(() => upstreamAbort.abort(), 14000);
+  const connectTimeout = setTimeout(() => upstreamAbort.abort(), 9000);
   const onClientAbort = () => upstreamAbort.abort();
   req.signal.addEventListener("abort", onClientAbort, { once: true });
 

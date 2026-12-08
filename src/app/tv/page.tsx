@@ -49,10 +49,11 @@ const PAGE_SIZE = 60;
 
 function normalizeChannelVariantKey(name: string): string {
   return name
+    .normalize("NFKC")
     .toLowerCase()
-    .replace(/[⁴ᴷᴴᴰᶠʰᵈᴱⱽᶜʳᵃʷⒻⒽⒹ]+/gu, " ")
     .replace(/\[[^\]]*\]/g, " ")
-    .replace(/\b(4k|uhd|fhd|hd|sd|hevc|h265|raw|backup|vip)\b/gi, " ")
+    .replace(/[⁴ᴷᴴᴰᶠʰᵈᴱⱽᶜʳᵃʷ\u24B6-\u24E9]+/gu, " ")
+    .replace(/\b(4k|uhd|fhd|hd|sd|hevc|h265|h264|avc|raw|backup|hdr|sdr|50fps|60fps)\b/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
