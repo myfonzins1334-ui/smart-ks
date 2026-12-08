@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
-import { VideoPlayer } from "@/components/VideoPlayer";
+import { VideoPlayer, type QualityMode } from "@/components/VideoPlayer";
 import { Logo } from "@/components/Logo";
 import { PUBLIC_PACKS } from "@/lib/publicPacks";
 import { Channel, ContentKind, PlaylistConfig } from "@/lib/types";
@@ -30,7 +30,8 @@ const MAC_KEY = "smartks_mac_address";
 const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
 const AUTO_SKIP_KEY = "smartks_auto_skip";
-const WEB_VERSION = "1.5.0";
+const QUALITY_KEY = "smartks_quality_mode";
+const WEB_VERSION = "1.6.0";
 const PAGE_SIZE = 60;
 
 interface DesktopBridge {
@@ -72,6 +73,7 @@ export default function TVPlayerPage() {
   const [liteMode, setLiteMode] = useState(false);
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [autoSkipBroken, setAutoSkipBroken] = useState(true);
+  const [qualityMode, setQualityMode] = useState<QualityMode>("efficient");
   const [showSettings, setShowSettings] = useState(false);
   const [appVersion, setAppVersion] = useState(WEB_VERSION);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
@@ -215,6 +217,10 @@ export default function TVPlayerPage() {
           if (savedAuto !== null) setAutoUpdate(savedAuto !== "0");
           const savedSkip = localStorage.getItem(AUTO_SKIP_KEY);
           if (savedSkip !== null) setAutoSkipBroken(savedSkip !== "0");
+          const savedQuality = localStorage.getItem(QUALITY_KEY);
+          if (savedQuality === "efficient" || savedQuality === "saver" || savedQuality === "max") {
+            setQualityMode(savedQuality);
+          }
 
           if (window.smartKsDesktop) {
             setAppVersion(window.smartKsDesktop.version);
@@ -241,15 +247,30 @@ export default function TVPlayerPage() {
       .catch(() => {});
   }, [loadPlaylist]);
 
-  // Continuously sync Private MAC playlists pushed from /mylist
+  // 5000+ viewer scale-safe MAC sync:
+  // - While waiting unpaired on the MAC screen: poll every 6s (auto-stops after 5 min; press 0 anytime).
+  // - While actively watching: check once every 15–18 min (jittered to prevent thundering herd; press 0 anytime).
   useEffect(() => {
     if (!macAddress) return;
-    const intervalMs = playlists.length === 0 ? 4000 : 10000;
+    if (playlists.length === 0 && channels.length === 0) {
+      let ticks = 0;
+      const interval = setInterval(() => {
+        ticks += 1;
+        if (ticks > 50) {
+          clearInterval(interval);
+          return;
+        }
+        void refreshFromServer(macAddress, false);
+      }, 6000);
+      return () => clearInterval(interval);
+    }
+
+    const jitterMs = Math.floor(Math.random() * 180_000);
     const interval = setInterval(() => {
       void refreshFromServer(macAddress, false);
-    }, intervalMs);
+    }, 15 * 60 * 1000 + jitterMs);
     return () => clearInterval(interval);
-  }, [macAddress, playlists.length, refreshFromServer]);
+  }, [macAddress, playlists.length, channels.length, refreshFromServer]);
 
   useEffect(() => {
     if (!autoUpdate) return;
@@ -452,6 +473,45 @@ export default function TVPlayerPage() {
           >
             <X className="h-4 w-4" />
           </button>
+        </div>
+
+        {/* Stream Quality & Low-Bitrate Max-Res ABR */}
+        <div className="rounded-xl border border-white/[0.08] bg-[#050507] p-3.5 space-y-2.5">
+          <div>
+            <div className="text-[13px] font-medium text-white">Stream Quality &amp; Bitrate</div>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Max resolution at the lowest stable bitrate to prevent buffering.
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1">
+            {(
+              [
+                { id: "efficient", label: "Smart Low-Bitrate" },
+                { id: "saver", label: "Data Saver 720p" },
+                { id: "max", label: "Ultra Max" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  setQualityMode(opt.id);
+                  try {
+                    localStorage.setItem(QUALITY_KEY, opt.id);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className={`rounded-md py-1.5 px-1 text-[11px] font-medium transition ${
+                  qualityMode === opt.id
+                    ? "bg-white text-black"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Auto-Update */}
@@ -992,6 +1052,7 @@ export default function TVPlayerPage() {
               group={selectedChannel.group}
               userAgent={selectedChannel.userAgent}
               referer={selectedChannel.referer}
+              qualityMode={qualityMode}
               autoSkipBroken={autoSkipBroken}
               onNextChannel={selectNextChannel}
             />

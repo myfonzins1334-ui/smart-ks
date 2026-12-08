@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "1.5.0";
+const FALLBACK_VERSION = "1.6.0";
 
 interface GitHubAsset {
   name: string;
@@ -57,22 +57,29 @@ export async function GET() {
     const findUrl = (matcher: (name: string) => boolean) =>
       allAssets.find((a) => matcher(a.name.toLowerCase()))?.browser_download_url || null;
 
-    return NextResponse.json({
-      app: "Smart KS",
-      tag,
-      version,
-      versionCode: semverToCode(version),
-      publishedAt: latest?.published_at || new Date().toISOString(),
-      notes: latest?.body || "Performance improvements, auto-update support, and bug fixes.",
-      downloads: {
-        android: findUrl((n) => n.endsWith(".apk")),
-        windows: findUrl((n) => n.endsWith(".exe")),
-        macos_arm64: findUrl((n) => n.endsWith(".dmg") && (n.includes("arm64") || n.includes("apple"))),
-        macos_x64: findUrl((n) => n.endsWith(".dmg") && n.includes("x64")),
-        samsung: findUrl((n) => n.includes("samsung") && n.endsWith(".zip")),
-        lg: findUrl((n) => n.includes("lg") && n.endsWith(".zip")),
+    return NextResponse.json(
+      {
+        app: "Smart KS",
+        tag,
+        version,
+        versionCode: semverToCode(version),
+        publishedAt: latest?.published_at || new Date().toISOString(),
+        notes: latest?.body || "5000+ viewer CDN scaling, smart low-bitrate max-resolution ABR, and anti-freeze streaming.",
+        downloads: {
+          android: findUrl((n) => n.endsWith(".apk")),
+          windows: findUrl((n) => n.endsWith(".exe")),
+          macos_arm64: findUrl((n) => n.endsWith(".dmg") && (n.includes("arm64") || n.includes("apple"))),
+          macos_x64: findUrl((n) => n.endsWith(".dmg") && n.includes("x64")),
+          samsung: findUrl((n) => n.includes("samsung") && n.endsWith(".zip")),
+          lg: findUrl((n) => n.includes("lg") && n.endsWith(".zip")),
+        },
       },
-    });
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=3600",
+        },
+      }
+    );
   } catch {
     return NextResponse.json({
       app: "Smart KS",

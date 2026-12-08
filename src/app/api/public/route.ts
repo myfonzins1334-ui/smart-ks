@@ -99,28 +99,42 @@ export async function GET(req: NextRequest) {
       return aHttps - bHttps;
     });
 
-    return NextResponse.json({
-      pack: pack.id,
-      label: pack.label,
-      mirror,
-      packs: PUBLIC_PACKS.map(({ id, label, category }) => ({ id, label, category })),
-      ...parsed,
-    });
-  } catch {
-    return NextResponse.json({
-      pack: pack.id,
-      label: pack.label,
-      mirror: "builtin-fallback",
-      packs: PUBLIC_PACKS.map(({ id, label, category }) => ({ id, label, category })),
-      channels: ALWAYS_ONLINE_FALLBACK,
-      groups: ["Documentary", "News", "Sports"],
-      format: "m3u_plus",
-      stats: {
-        total: ALWAYS_ONLINE_FALLBACK.length,
-        live: ALWAYS_ONLINE_FALLBACK.length,
-        movies: 0,
-        series: 0,
+    return NextResponse.json(
+      {
+        pack: pack.id,
+        label: pack.label,
+        mirror,
+        packs: PUBLIC_PACKS.map(({ id, label, category }) => ({ id, label, category })),
+        ...parsed,
       },
-    });
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=1800, stale-while-revalidate=86400",
+        },
+      }
+    );
+  } catch {
+    return NextResponse.json(
+      {
+        pack: pack.id,
+        label: pack.label,
+        mirror: "builtin-fallback",
+        packs: PUBLIC_PACKS.map(({ id, label, category }) => ({ id, label, category })),
+        channels: ALWAYS_ONLINE_FALLBACK,
+        groups: ["Documentary", "News", "Sports"],
+        format: "m3u_plus",
+        stats: {
+          total: ALWAYS_ONLINE_FALLBACK.length,
+          live: ALWAYS_ONLINE_FALLBACK.length,
+          movies: 0,
+          series: 0,
+        },
+      },
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=3600",
+        },
+      }
+    );
   }
 }

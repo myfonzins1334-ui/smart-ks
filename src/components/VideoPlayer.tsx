@@ -4,6 +4,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
 import { AlertCircle, Maximize2, SkipForward, Volume2, VolumeX } from "lucide-react";
 
+export type QualityMode = "efficient" | "saver" | "max";
+
 interface VideoPlayerProps {
   url: string;
   backupUrls?: string[];
@@ -11,6 +13,7 @@ interface VideoPlayerProps {
   group?: string;
   userAgent?: string;
   referer?: string;
+  qualityMode?: QualityMode;
   autoSkipBroken?: boolean;
   onNextChannel?: () => void;
 }
@@ -36,6 +39,7 @@ function buildProxiedUrl(
   if (userAgent) params.set("ua", userAgent);
   if (referer) params.set("ref", referer);
 
+  // Desktop App (MacBook / Windows): direct local proxy = 0 server bandwidth, 0 CORS!
   if (desktop?.proxyBaseUrl) {
     return {
       url: `${desktop.proxyBaseUrl}/stream?${params.toString()}`,
@@ -43,6 +47,7 @@ function buildProxiedUrl(
     };
   }
 
+  // Web Browser: proxy only http:// streams on https:// pages to avoid Mixed Content blocks
   const isHttpsPage =
     typeof window !== "undefined" && window.location.protocol === "https:";
   if (isHttpsPage && rawUrl.toLowerCase().startsWith("http://")) {
@@ -52,6 +57,7 @@ function buildProxiedUrl(
     };
   }
 
+  // HTTPS streams connect 100% directly from client TV/browser to provider CDN (scales infinitely!)
   return { url: rawUrl, via: "direct" };
 }
 
@@ -65,6 +71,62 @@ function looksLikeRawMpegTs(rawUrl: string): boolean {
   return false;
 }
 
+/**
+ * Selects the optimal HLS variant index:
+ * - "efficient": Max resolution supported by the screen at the LOWEST bitrate available for that resolution!
+ * - "saver": Best variant <= 720p with lowest bitrate (ideal for slow Wi-Fi / low data).
+ * - "max": Highest resolution & bitrate available.
+ */
+function pickOptimalLevel(
+  levels: Array<{ height?: number; width?: number; bitrate?: number }>,
+  mode: QualityMode,
+  displayHeight: number
+): number {
+  if (!levels || levels.length <= 1) return -1;
+
+  if (mode === "max") {
+    let bestIdx = 0;
+    for (let i = 1; i < levels.length; i++) {
+      const a = levels[i];
+      const b = levels[bestIdx];
+      const hDiff = (a.height || 0) - (b.height || 0);
+      if (hDiff > 0 || (hDiff === 0 && (a.bitrate || 0) > (b.bitrate || 0))) {
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
+  }
+
+  const maxAllowedHeight =
+    mode === "saver" ? 720 : Math.max(720, Math.min(2160, displayHeight || 1080));
+
+  // Find the highest resolution within the screen's physical limit
+  let targetHeight = 0;
+  for (const lvl of levels) {
+    const h = lvl.height || 0;
+    if (h > targetHeight && h <= maxAllowedHeight) {
+      targetHeight = h;
+    }
+  }
+
+  if (targetHeight === 0) return 0; // Fallback to lowest available
+
+  // Among all streams at targetHeight, pick the MOST EFFICIENT (lowest bitrate) encoding!
+  let bestIdx = -1;
+  let lowestBitrate = Infinity;
+  for (let i = 0; i < levels.length; i++) {
+    const lvl = levels[i];
+    if ((lvl.height || 0) === targetHeight) {
+      const br = lvl.bitrate || Infinity;
+      if (br < lowestBitrate) {
+        lowestBitrate = br;
+        bestIdx = i;
+      }
+    }
+  }
+  return bestIdx;
+}
+
 export function VideoPlayer({
   url,
   backupUrls,
@@ -72,6 +134,7 @@ export function VideoPlayer({
   group,
   userAgent,
   referer,
+  qualityMode = "efficient",
   autoSkipBroken = false,
   onNextChannel,
 }: VideoPlayerProps) {
@@ -80,8 +143,9 @@ export function VideoPlayer({
   const [statusForUrl, setStatusForUrl] = useState<{
     key: string;
     error: string | null;
-    failoverNotice: string | null;
-  }>({ key: "", error: null, failoverNotice: null });
+    notice: string | null;
+    streamBadge: string | null;
+  }>({ key: "", error: null, notice: null, streamBadge: null });
   const [muted, setMuted] = useState(false);
 
   const candidates = useMemo(() => {
@@ -90,7 +154,8 @@ export function VideoPlayer({
   }, [url, backupUrls]);
 
   const activeError = statusForUrl.key === url ? statusForUrl.error : null;
-  const failoverNotice = statusForUrl.key === url ? statusForUrl.failoverNotice : null;
+  const activeNotice = statusForUrl.key === url ? statusForUrl.notice : null;
+  const streamBadge = statusForUrl.key === url ? statusForUrl.streamBadge : null;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -99,9 +164,14 @@ export function VideoPlayer({
     let cancelled = false;
     let hls: Hls | null = null;
     let mpegtsPlayer: MpegtsPlayerLike | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let skipTimer: ReturnType<typeof setTimeout> | null = null;
 
     const cleanupPlayers = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       if (skipTimer) {
         clearTimeout(skipTimer);
         skipTimer = null;
@@ -155,12 +225,13 @@ export function VideoPlayer({
       }
     };
 
-    const tryCandidate = (idx: number) => {
+    const tryCandidate = (idx: number, attempt = 0) => {
       if (cancelled) return;
       if (idx >= candidates.length) {
         setStatusForUrl({
           key: url,
-          failoverNotice: null,
+          notice: null,
+          streamBadge: null,
           error:
             candidates.length > 1
               ? `All ${candidates.length} stream mirrors are currently offline.`
@@ -175,15 +246,30 @@ export function VideoPlayer({
       }
 
       const rawTarget = candidates[idx];
-      if (idx > 0) {
-        setStatusForUrl({
+      if (idx > 0 && attempt === 0) {
+        setStatusForUrl((prev) => ({
+          ...prev,
           key: url,
           error: null,
-          failoverNotice: `Primary offline · Switched to backup stream #${idx + 1}`,
-        });
+          notice: `Switched to backup stream #${idx + 1}`,
+        }));
       }
 
-      const failToNext = () => tryCandidate(idx + 1);
+      // Anti-freeze reconnect: silently retry same mirror once after 1.5s before failing over
+      const handleStreamDrop = () => {
+        if (cancelled) return;
+        if (attempt < 1) {
+          setStatusForUrl((prev) => ({
+            ...prev,
+            key: url,
+            error: null,
+            notice: "Reconnecting stream...",
+          }));
+          retryTimer = setTimeout(() => tryCandidate(idx, attempt + 1), 1500);
+        } else {
+          tryCandidate(idx + 1, 0);
+        }
+      };
 
       const startStream = (streamUrl: string, canRetryWithCloudProxy: boolean) => {
         if (cancelled) return;
@@ -202,7 +288,7 @@ export function VideoPlayer({
         if (looksLikeRawMpegTs(rawTarget)) {
           void startMpegTs(streamUrl, () => {
             if (cancelled || !Hls.isSupported()) {
-              failToNext();
+              handleStreamDrop();
               return;
             }
             const fallbackHls = new Hls({
@@ -218,7 +304,7 @@ export function VideoPlayer({
               video.play().catch(() => {});
             });
             fallbackHls.on(Hls.Events.ERROR, (_e, d) => {
-              if (d.fatal && !cancelled) failToNext();
+              if (d.fatal && !cancelled) handleStreamDrop();
             });
           });
           return;
@@ -227,20 +313,56 @@ export function VideoPlayer({
         if (Hls.isSupported()) {
           const instance = new Hls({
             enableWorker: true,
-            lowLatencyMode: true,
-            maxBufferLength: 15,
-            maxMaxBufferLength: 30,
-            maxBufferSize: 20 * 1000 * 1000,
+            lowLatencyMode: false, // More stable live buffer = zero interruptions
+            startLevel: 0, // Instant <1s channel zapping, then upgrades smoothly
+            capLevelToPlayerSize: qualityMode !== "max",
+            abrEwmaDefaultEstimate: qualityMode === "saver" ? 1_000_000 : 2_200_000,
+            abrBandWidthFactor: 0.78, // Conservative ABR prevents mid-stream buffering
+            abrBandWidthUpFactor: 0.65,
+            maxBufferLength: 18,
+            maxMaxBufferLength: 36,
+            maxBufferSize: 24 * 1000 * 1000,
             backBufferLength: 10,
-            fragLoadingMaxRetry: 2,
-            manifestLoadingMaxRetry: 2,
+            liveSyncDurationCount: 3,
+            liveMaxLatencyDurationCount: 8,
+            maxStarvationDelay: 3,
+            maxLoadingDelay: 3,
+            nudgeOffset: 0.2,
+            nudgeMaxRetry: 10,
+            fragLoadingMaxRetry: 4,
+            manifestLoadingMaxRetry: 3,
           });
           hls = instance;
           instance.loadSource(streamUrl);
           instance.attachMedia(video);
-          instance.on(Hls.Events.MANIFEST_PARSED, () => {
+
+          instance.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
+            const screenH =
+              typeof window !== "undefined"
+                ? Math.round((window.screen?.height || 1080) * Math.min(window.devicePixelRatio || 1, 2))
+                : 1080;
+            const optimal = pickOptimalLevel(data.levels, qualityMode, screenH);
+            if (optimal >= 0) {
+              // Cap max ABR level to the most bandwidth-efficient encoding at max display resolution!
+              instance.autoLevelCapping = optimal;
+              instance.nextLevel = optimal;
+            }
             video.play().catch(() => {});
           });
+
+          instance.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
+            const lvl = instance.levels[data.level];
+            if (!lvl || cancelled) return;
+            const res = lvl.height ? `${lvl.height}p` : "Live";
+            const mbps = lvl.bitrate ? `${(lvl.bitrate / 1_000_000).toFixed(1)} Mbps` : "";
+            setStatusForUrl({
+              key: url,
+              error: null,
+              notice: null,
+              streamBadge: mbps ? `${res} · ${mbps}` : res,
+            });
+          });
+
           instance.on(Hls.Events.ERROR, (_event, data) => {
             if (!data.fatal || cancelled) return;
 
@@ -258,7 +380,7 @@ export function VideoPlayer({
               return;
             }
 
-            void startMpegTs(streamUrl, failToNext);
+            void startMpegTs(streamUrl, handleStreamDrop);
           });
         } else {
           video.src = streamUrl;
@@ -270,7 +392,7 @@ export function VideoPlayer({
       startStream(resolved.url, resolved.via === "direct");
     };
 
-    tryCandidate(0);
+    tryCandidate(0, 0);
 
     return () => {
       cancelled = true;
@@ -278,7 +400,7 @@ export function VideoPlayer({
       video.removeAttribute("src");
       video.load();
     };
-  }, [url, candidates, userAgent, referer, autoSkipBroken, onNextChannel]);
+  }, [url, candidates, userAgent, referer, qualityMode, autoSkipBroken, onNextChannel]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -329,7 +451,14 @@ export function VideoPlayer({
               {group}
             </div>
           )}
-          <h2 className="truncate text-[15px] font-semibold text-white">{title}</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="truncate text-[15px] font-semibold text-white">{title}</h2>
+            {streamBadge && (
+              <span className="rounded-md border border-white/15 bg-black/70 px-2 py-0.5 font-mono text-[10px] text-zinc-300 shrink-0">
+                {streamBadge}
+              </span>
+            )}
+          </div>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5 ml-4">
@@ -352,9 +481,9 @@ export function VideoPlayer({
         </div>
       </div>
 
-      {failoverNotice && !activeError && (
+      {activeNotice && !activeError && (
         <div className="absolute left-4 bottom-16 rounded-lg border border-white/15 bg-black/85 px-3 py-1.5 text-[11px] font-mono text-zinc-300">
-          {failoverNotice}
+          {activeNotice}
         </div>
       )}
 

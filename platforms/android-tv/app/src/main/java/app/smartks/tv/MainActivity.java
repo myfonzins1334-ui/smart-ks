@@ -26,6 +26,7 @@ import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.PlayerView;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -48,8 +49,9 @@ public final class MainActivity extends AppCompatActivity {
     private static final String PREFS = "smartks_prefs";
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
-    private static final int CURRENT_VERSION_CODE = 10500;
-    private static final String CURRENT_VERSION_NAME = "1.5.0";
+    private static final String KEY_QUALITY = "quality_mode";
+    private static final int CURRENT_VERSION_CODE = 10600;
+    private static final String CURRENT_VERSION_NAME = "1.6.0";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -59,6 +61,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private PlayerView playerView;
     private ExoPlayer player;
+    private DefaultTrackSelector trackSelector;
     private View pairingScreen;
     private View sidebarPanel;
     private View settingsOverlay;
@@ -73,6 +76,7 @@ public final class MainActivity extends AppCompatActivity {
     private TextView tvPlayerStatus;
     private TextView tvSettingsMeta;
     private TextView tvUpdateStatus;
+    private Button btnToggleQuality;
     private Button btnToggleAutoUpdate;
     private RecyclerView rvChannels;
     private ChannelAdapter adapter;
@@ -83,13 +87,16 @@ public final class MainActivity extends AppCompatActivity {
     private String deviceMac;
     private String lastPlaylistStamp = "";
     private boolean autoUpdateEnabled = true;
+    private int qualityMode = 0; // 0 = Smart Low-Bitrate (Max Res), 1 = Data Saver 720p, 2 = Ultra Max
     private List<Channel> allChannels = Collections.emptyList();
     private List<Channel> filteredChannels = Collections.emptyList();
     private List<String> groups = Collections.singletonList("All");
     private int currentGroupIdx = 0;
     private int currentChannelIdx = -1;
     private int currentBackupAttempt = -1;
+    private int currentReconnectAttempt = 0;
     private int currentPublicPackIdx = 0;
+    private int unpairedPollCount = 0;
     private boolean pollingActive = false;
     private long lastBackPress = 0;
 
@@ -101,9 +108,19 @@ public final class MainActivity extends AppCompatActivity {
         @Override
         public void run() {
             if (!pollingActive) return;
-            checkServerPlaylist(false);
-            long delay = allChannels.isEmpty() ? 4500 : 12000;
-            mainHandler.postDelayed(this, delay);
+            if (allChannels.isEmpty()) {
+                unpairedPollCount++;
+                if (unpairedPollCount > 50) {
+                    pollingActive = false;
+                    return;
+                }
+                checkServerPlaylist(false);
+                mainHandler.postDelayed(this, 6000);
+            } else {
+                // Scale-safe for 5000+ concurrent TVs: check every 15 min while watching (press 0 anytime)
+                checkServerPlaylist(false);
+                mainHandler.postDelayed(this, 15 * 60 * 1000L);
+            }
         }
     };
 
@@ -127,6 +144,7 @@ public final class MainActivity extends AppCompatActivity {
         tvPlayerStatus = findViewById(R.id.tvPlayerStatus);
         tvSettingsMeta = findViewById(R.id.tvSettingsMeta);
         tvUpdateStatus = findViewById(R.id.tvUpdateStatus);
+        btnToggleQuality = findViewById(R.id.btnToggleQuality);
         btnToggleAutoUpdate = findViewById(R.id.btnToggleAutoUpdate);
         rvChannels = findViewById(R.id.rvChannels);
 
@@ -140,11 +158,13 @@ public final class MainActivity extends AppCompatActivity {
 
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         autoUpdateEnabled = sp.getBoolean(KEY_AUTO_UPDATE, true);
+        qualityMode = sp.getInt(KEY_QUALITY, 0);
         deviceMac = getOrCreatePersistentMac();
 
         tvMacAddress.setText(deviceMac);
         tvSidebarMac.setText(deviceMac + " • 0 Reload • Menu Settings");
         tvSettingsMeta.setText("Smart KS v" + CURRENT_VERSION_NAME + " • MAC " + deviceMac);
+        updateQualityButtonText();
         updateAutoUpdateButtonText();
 
         rvChannels.setLayoutManager(new LinearLayoutManager(this));
@@ -161,6 +181,16 @@ public final class MainActivity extends AppCompatActivity {
         btnPairingSettings.setOnClickListener(v -> openSettings());
         btnSidebarSettings.setOnClickListener(v -> openSettings());
         btnCloseSettings.setOnClickListener(v -> closeSettings());
+
+        btnToggleQuality.setOnClickListener(v -> {
+            qualityMode = (qualityMode + 1) % 3;
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putInt(KEY_QUALITY, qualityMode)
+                    .apply();
+            updateQualityButtonText();
+            applyTrackSelectorQuality();
+        });
 
         btnToggleAutoUpdate.setOnClickListener(v -> {
             autoUpdateEnabled = !autoUpdateEnabled;
@@ -198,6 +228,38 @@ public final class MainActivity extends AppCompatActivity {
         if (autoUpdateEnabled) {
             mainHandler.postDelayed(() -> checkForAppUpdate(false), 5000);
         }
+    }
+
+    private void updateQualityButtonText() {
+        if (qualityMode == 0) {
+            btnToggleQuality.setText("Quality: Smart Low-Bitrate (Max Res)");
+        } else if (qualityMode == 1) {
+            btnToggleQuality.setText("Quality: Data Saver (720p Low Data)");
+        } else {
+            btnToggleQuality.setText("Quality: Ultra Max (4K / Full)");
+        }
+    }
+
+    @OptIn(markerClass = UnstableApi.class)
+    private void applyTrackSelectorQuality() {
+        if (trackSelector == null) return;
+        DefaultTrackSelector.Parameters.Builder builder = trackSelector.buildUponParameters();
+        if (qualityMode == 0) {
+            // Max resolution supported by TV display at efficient low bitrate (prevents buffering)
+            builder.clearVideoSizeConstraints()
+                    .setViewportSizeToPhysicalDisplaySize(this, true)
+                    .setMaxVideoBitrate(4_500_000);
+        } else if (qualityMode == 1) {
+            // Data Saver: smooth 720p at low bitrate
+            builder.setMaxVideoSize(1280, 720)
+                    .setMaxVideoBitrate(1_800_000);
+        } else {
+            // Ultra Max: unrestricted 4K / max bitrate
+            builder.clearVideoSizeConstraints()
+                    .clearViewportSizeConstraints()
+                    .setMaxVideoBitrate(Integer.MAX_VALUE);
+        }
+        trackSelector.setParameters(builder.build());
     }
 
     private void updateAutoUpdateButtonText() {
@@ -296,8 +358,11 @@ public final class MainActivity extends AppCompatActivity {
 
     @OptIn(markerClass = UnstableApi.class)
     private void initPlayer() {
+        trackSelector = new DefaultTrackSelector(this);
+        applyTrackSelectorQuality();
+
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(5000, 15000, 1500, 3000)
+                .setBufferDurationsMs(6000, 20000, 1500, 3500)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
 
@@ -305,9 +370,10 @@ public final class MainActivity extends AppCompatActivity {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
-                .setUserAgent("SmartKS-Android/1.2");
+                .setUserAgent("SmartKS-Android/1.6");
 
         player = new ExoPlayer.Builder(this)
+                .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
                 .build();
@@ -321,7 +387,8 @@ public final class MainActivity extends AppCompatActivity {
                 if (state == Player.STATE_BUFFERING) {
                     tvPlayerStatus.setText("Buffering...");
                 } else if (state == Player.STATE_READY) {
-                    tvPlayerStatus.setText("Live • Hardware Accelerated");
+                    currentReconnectAttempt = 0;
+                    tvPlayerStatus.setText("Live • Adaptive Low-Bitrate");
                 }
             }
 
@@ -329,9 +396,24 @@ public final class MainActivity extends AppCompatActivity {
             public void onPlayerError(@NonNull PlaybackException error) {
                 if (currentChannelIdx >= 0 && currentChannelIdx < filteredChannels.size()) {
                     Channel ch = filteredChannels.get(currentChannelIdx);
+                    String activeUrl = (currentBackupAttempt >= 0 && currentBackupAttempt < ch.backupUrls.size())
+                            ? ch.backupUrls.get(currentBackupAttempt)
+                            : ch.url;
+
+                    // Anti-freeze silent reconnect up to 2 times before switching mirrors
+                    if (currentReconnectAttempt < 2) {
+                        currentReconnectAttempt++;
+                        long backoffMs = currentReconnectAttempt * 1500L;
+                        tvPlayerStatus.setText("Reconnecting (" + currentReconnectAttempt + "/2)...");
+                        showBannerTemporary();
+                        mainHandler.postDelayed(() -> startExoPlayback(ch, activeUrl), backoffMs);
+                        return;
+                    }
+
                     int nextBackup = currentBackupAttempt + 1;
                     if (nextBackup < ch.backupUrls.size()) {
                         currentBackupAttempt = nextBackup;
+                        currentReconnectAttempt = 0;
                         tvPlayerStatus.setText("Switching to backup mirror #" + (nextBackup + 2) + "...");
                         showBannerTemporary();
                         startExoPlayback(ch, ch.backupUrls.get(nextBackup));
@@ -472,6 +554,7 @@ public final class MainActivity extends AppCompatActivity {
         if (index < 0 || index >= filteredChannels.size() || player == null) return;
         currentChannelIdx = index;
         currentBackupAttempt = -1;
+        currentReconnectAttempt = 0;
         Channel ch = filteredChannels.get(index);
         adapter.setActivePosition(index);
 
