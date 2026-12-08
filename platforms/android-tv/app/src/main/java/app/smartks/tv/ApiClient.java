@@ -19,7 +19,7 @@ import java.util.List;
  * Lightweight zero-dependency HTTP client for Smart KS cloud APIs & APK Auto-Updater.
  */
 public final class ApiClient {
-    public static final String BASE_URL = "https://smart-ks-b7us.vercel.app";
+    public static final String BASE_URL = "https://smart-ks.vercel.app";
 
     public static final class PlaylistResult {
         public final List<Channel> channels;
