@@ -20,6 +20,56 @@ globalForStore.__smartKsDevices = devices;
 globalForStore.__smartKsCodeIndex = codeIndex;
 globalForStore.__smartKsMacIndex = macIndex;
 
+function getRedisConfig(): { url: string; token: string } | null {
+  const url =
+    process.env.UPSTASH_REDIS_REST_URL ||
+    process.env.KV_REST_API_URL ||
+    process.env.REDIS_REST_URL;
+  const token =
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    process.env.KV_REST_API_TOKEN ||
+    process.env.REDIS_REST_TOKEN;
+  if (url && token) {
+    return { url: url.replace(/\/+$/, ""), token };
+  }
+  return null;
+}
+
+async function redisGet(key: string): Promise<string | null> {
+  const cfg = getRedisConfig();
+  if (!cfg) return null;
+  try {
+    const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
+      headers: { Authorization: `Bearer ${cfg.token}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { result?: string | null };
+    return typeof data.result === "string" ? data.result : null;
+  } catch {
+    return null;
+  }
+}
+
+async function redisSet(key: string, value: string): Promise<boolean> {
+  const cfg = getRedisConfig();
+  if (!cfg) return false;
+  try {
+    const res = await fetch(`${cfg.url}/set/${encodeURIComponent(key)}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "text/plain; charset=utf-8",
+      },
+      body: value,
+      cache: "no-store",
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 function getDataFilePath(): string {
   const localDir = path.join(process.cwd(), ".smartks-data");
   try {
@@ -65,7 +115,7 @@ function generatePairingCode(): string {
 
 let lastLoadedMtime = 0;
 
-function ensureLoaded(): void {
+function ensureLoadedLocal(): void {
   try {
     const filePath = getDataFilePath();
     if (!fs.existsSync(filePath)) return;
@@ -90,7 +140,7 @@ function ensureLoaded(): void {
   }
 }
 
-function persistToDisk(): void {
+function persistLocal(): void {
   try {
     const filePath = getDataFilePath();
     fs.writeFileSync(filePath, JSON.stringify(Array.from(devices.values()), null, 2));
@@ -100,25 +150,90 @@ function persistToDisk(): void {
   }
 }
 
+async function persistDevice(record: DeviceRecord): Promise<void> {
+  const normMac = normalizeMac(record.macAddress);
+  devices.set(record.deviceId, record);
+  codeIndex.set(record.pairingCode.toUpperCase(), record.deviceId);
+  macIndex.set(normMac, record.deviceId);
+  persistLocal();
+
+  if (getRedisConfig()) {
+    const serialized = JSON.stringify(record);
+    await Promise.all([
+      redisSet(`smartks:mac:${normMac}`, serialized),
+      redisSet(`smartks:code:${record.pairingCode.toUpperCase()}`, normMac),
+    ]);
+  }
+}
+
+export function isPersistentDbConfigured(): boolean {
+  return Boolean(getRedisConfig());
+}
+
 export function hashPin(pin: string): string {
   return crypto.createHash("sha256").update(pin.trim()).digest("hex");
 }
 
-export function createOrGetDevice(macOrId?: string): DeviceRecord {
-  ensureLoaded();
-  const trimmed = macOrId?.trim();
+export async function getDeviceByCodeOrId(lookup: string): Promise<DeviceRecord | undefined> {
+  const raw = lookup.trim();
+  if (!raw) return undefined;
 
+  const normMac = normalizeMac(raw);
+  const upperCode = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+
+  // 1. Check persistent Redis store first (consistent across all serverless containers!)
+  if (getRedisConfig()) {
+    const byMacRaw = await redisGet(`smartks:mac:${normMac}`);
+    if (byMacRaw) {
+      try {
+        return JSON.parse(byMacRaw) as DeviceRecord;
+      } catch {
+        // fall through
+      }
+    }
+    if (upperCode.length === 6) {
+      const mappedMac = await redisGet(`smartks:code:${upperCode}`);
+      if (mappedMac) {
+        const mappedRaw = await redisGet(`smartks:mac:${mappedMac}`);
+        if (mappedRaw) {
+          try {
+            return JSON.parse(mappedRaw) as DeviceRecord;
+          } catch {
+            // fall through
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Fallback to local file / warm memory
+  ensureLoadedLocal();
+  const byDirectId = devices.get(raw);
+  if (byDirectId) return byDirectId;
+
+  const byMacId = macIndex.get(normMac);
+  if (byMacId) return devices.get(byMacId);
+
+  const mappedCodeId = codeIndex.get(upperCode);
+  if (mappedCodeId) return devices.get(mappedCodeId);
+
+  return undefined;
+}
+
+export async function createOrGetDevice(macOrId?: string): Promise<DeviceRecord> {
+  const trimmed = macOrId?.trim();
   if (trimmed) {
-    const existing = getDeviceByCodeOrId(trimmed);
+    const existing = await getDeviceByCodeOrId(trimmed);
     if (existing) return existing;
   }
 
+  ensureLoadedLocal();
   let mac = trimmed && isMacLike(trimmed) ? normalizeMac(trimmed) : generateMacAddress();
   while (macIndex.has(mac) && !(trimmed && isMacLike(trimmed))) {
     mac = generateMacAddress();
   }
 
-  const id = trimmed || mac;
+  const id = trimmed && isMacLike(trimmed) ? mac : trimmed || mac;
   let code = generatePairingCode();
   while (codeIndex.has(code)) {
     code = generatePairingCode();
@@ -135,41 +250,18 @@ export function createOrGetDevice(macOrId?: string): DeviceRecord {
     updatedAt: now,
   };
 
-  devices.set(id, record);
-  codeIndex.set(code, id);
-  macIndex.set(normalizeMac(mac), id);
-  persistToDisk();
+  await persistDevice(record);
   return record;
 }
 
-export function getDeviceByCodeOrId(lookup: string): DeviceRecord | undefined {
-  ensureLoaded();
-  const raw = lookup.trim();
-  if (!raw) return undefined;
-
-  const byDirectId = devices.get(raw);
-  if (byDirectId) return byDirectId;
-
-  const normMac = normalizeMac(raw);
-  const byMacId = macIndex.get(normMac);
-  if (byMacId) return devices.get(byMacId);
-
-  const upper = raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const mappedCodeId = codeIndex.get(upper);
-  if (mappedCodeId) return devices.get(mappedCodeId);
-
-  return undefined;
-}
-
-export function savePlaylistForDevice(
+export async function savePlaylistForDevice(
   target: string,
   playlist: Omit<PlaylistConfig, "id" | "updatedAt">,
   pin?: string
-): { ok: true; device: DeviceRecord } | { ok: false; error: string; status: number } {
-  ensureLoaded();
-  let device = getDeviceByCodeOrId(target);
+): Promise<{ ok: true; device: DeviceRecord } | { ok: false; error: string; status: number }> {
+  let device = await getDeviceByCodeOrId(target);
   if (!device) {
-    device = createOrGetDevice(target);
+    device = await createOrGetDevice(target);
   }
 
   if (device.pinHash) {
@@ -180,26 +272,25 @@ export function savePlaylistForDevice(
     device.pinHash = hashPin(pin);
   }
 
+  const now = new Date().toISOString();
   const newPlaylist: PlaylistConfig = {
     ...playlist,
     id: crypto.randomUUID().slice(0, 8),
-    updatedAt: new Date().toISOString(),
+    updatedAt: now,
   };
 
   device.playlists = [newPlaylist, ...device.playlists.filter((p) => p.name !== playlist.name)];
-  device.updatedAt = new Date().toISOString();
-  devices.set(device.deviceId, device);
-  persistToDisk();
+  device.updatedAt = now;
+  await persistDevice(device);
 
   return { ok: true, device };
 }
 
-export function deletePlaylistsForDevice(
+export async function deletePlaylistsForDevice(
   target: string,
   pin?: string
-): { ok: true } | { ok: false; error: string; status: number } {
-  ensureLoaded();
-  const device = getDeviceByCodeOrId(target);
+): Promise<{ ok: true } | { ok: false; error: string; status: number }> {
+  const device = await getDeviceByCodeOrId(target);
   if (!device) {
     return { ok: false, error: "MAC address / device not found.", status: 404 };
   }
@@ -208,7 +299,6 @@ export function deletePlaylistsForDevice(
   }
   device.playlists = [];
   device.updatedAt = new Date().toISOString();
-  devices.set(device.deviceId, device);
-  persistToDisk();
+  await persistDevice(device);
   return { ok: true };
 }

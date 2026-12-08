@@ -3,7 +3,7 @@ import { deletePlaylistsForDevice, savePlaylistForDevice } from "@/lib/store";
 import { PlaylistSourceType } from "@/lib/types";
 
 interface SavePlaylistBody {
-  target: string; // MAC address, pairingCode, or deviceId
+  target: string;
   name?: string;
   sourceType: PlaylistSourceType;
   m3uUrl?: string;
@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const result = savePlaylistForDevice(
+    const result = await savePlaylistForDevice(
       body.target,
       {
         name: body.name?.trim() || "Main Playlist",
@@ -83,7 +83,7 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "Missing MAC address." }, { status: 400 });
   }
 
-  const result = deletePlaylistsForDevice(target, pin);
+  const result = await deletePlaylistsForDevice(target, pin);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: result.status });
   }

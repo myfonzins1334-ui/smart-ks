@@ -107,10 +107,18 @@ jobs:
       - name: Install & Build macOS DMG (Apple Silicon & Intel)
         working-directory: platforms/desktop
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           npm install
-          npm run dist:mac
+          if [ -n "$CSC_LINK" ]; then
+            npm run dist:mac -- -c.mac.hardenedRuntime=true
+          else
+            CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist:mac
+          fi
       - name: Upload macOS DMGs to Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2

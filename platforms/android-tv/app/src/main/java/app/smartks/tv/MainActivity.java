@@ -48,8 +48,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String PREFS = "smartks_prefs";
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
-    private static final int CURRENT_VERSION_CODE = 10200;
-    private static final String CURRENT_VERSION_NAME = "1.2.0";
+    private static final int CURRENT_VERSION_CODE = 10300;
+    private static final String CURRENT_VERSION_NAME = "1.3.0";
 
     private PlayerView playerView;
     private ExoPlayer player;
@@ -75,6 +75,7 @@ public final class MainActivity extends AppCompatActivity {
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
 
     private String deviceMac;
+    private String lastPlaylistStamp = "";
     private boolean autoUpdateEnabled = true;
     private List<Channel> allChannels = Collections.emptyList();
     private List<Channel> filteredChannels = Collections.emptyList();
@@ -93,7 +94,8 @@ public final class MainActivity extends AppCompatActivity {
         public void run() {
             if (!pollingActive) return;
             checkServerPlaylist(false);
-            mainHandler.postDelayed(this, 4500);
+            long delay = allChannels.isEmpty() ? 4500 : 12000;
+            mainHandler.postDelayed(this, delay);
         }
     };
 
@@ -355,7 +357,12 @@ public final class MainActivity extends AppCompatActivity {
                 JSONObject res = ApiClient.getDeviceStatus(deviceMac);
                 JSONArray playlists = res.optJSONArray("playlists");
                 if (playlists != null && playlists.length() > 0) {
-                    loadPlaylistObject(playlists.getJSONObject(0));
+                    JSONObject first = playlists.getJSONObject(0);
+                    String stamp = first.optString("id", "") + ":" + first.optString("updatedAt", "");
+                    if (verbose || !stamp.equals(lastPlaylistStamp)) {
+                        lastPlaylistStamp = stamp;
+                        loadPlaylistObject(first);
+                    }
                 } else if (verbose) {
                     mainHandler.post(() ->
                             tvPairingStatus.setText("No playlist found yet for " + deviceMac));
@@ -389,7 +396,7 @@ public final class MainActivity extends AppCompatActivity {
         try {
             ApiClient.PlaylistResult result = ApiClient.fetchParsedPlaylist(plConfig);
             mainHandler.post(() -> {
-                stopPolling();
+                startPolling();
                 allChannels = result.channels;
                 groups = result.groups;
                 currentGroupIdx = 0;

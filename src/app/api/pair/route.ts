@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createOrGetDevice, getDeviceByCodeOrId } from "@/lib/store";
+import { createOrGetDevice, getDeviceByCodeOrId, isPersistentDbConfigured } from "@/lib/store";
 
 export async function GET(req: NextRequest) {
   const mac = req.nextUrl.searchParams.get("mac");
@@ -11,7 +11,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Missing mac, code, or deviceId parameter." }, { status: 400 });
   }
 
-  const device = getDeviceByCodeOrId(lookup);
+  const device = await getDeviceByCodeOrId(lookup);
   if (!device) {
     return NextResponse.json({ error: "Device / MAC address not found." }, { status: 404 });
   }
@@ -23,6 +23,7 @@ export async function GET(req: NextRequest) {
     hasPin: Boolean(device.pinHash),
     playlists: device.playlists,
     updatedAt: device.updatedAt,
+    persistentDb: isPersistentDbConfigured(),
   });
 }
 
@@ -34,7 +35,7 @@ export async function POST(req: NextRequest) {
     // Allow empty body to generate a fresh MAC address & deviceId
   }
 
-  const device = createOrGetDevice(body.mac || body.deviceId);
+  const device = await createOrGetDevice(body.mac || body.deviceId);
   return NextResponse.json({
     deviceId: device.deviceId,
     macAddress: device.macAddress,
@@ -42,5 +43,6 @@ export async function POST(req: NextRequest) {
     hasPin: Boolean(device.pinHash),
     playlists: device.playlists,
     updatedAt: device.updatedAt,
+    persistentDb: isPersistentDbConfigured(),
   });
 }

@@ -1,6 +1,7 @@
 const { app, BrowserWindow, shell, Menu, ipcMain, dialog } = require("electron");
 const path = require("path");
 const fs = require("fs");
+const http = require("http");
 const https = require("https");
 
 const BASE_URL = "https://smart-ks-b7us.vercel.app";
@@ -8,6 +9,8 @@ const APP_URL = `${BASE_URL}/tv`;
 const VERSION_API = `${BASE_URL}/api/version`;
 
 let mainWindow = null;
+let localProxyBaseUrl = "";
+let localProxyServer = null;
 
 function getSettingsPath() {
   return path.join(app.getPath("userData"), "smartks-settings.json");
@@ -32,6 +35,175 @@ function saveSettings(settings) {
   }
 }
 
+function rewriteM3U8(manifest, baseUrl, proxyPrefix, ua, ref) {
+  const extra = new URLSearchParams();
+  if (ua) extra.set("ua", ua);
+  if (ref) extra.set("ref", ref);
+  const extraStr = extra.toString() ? `&${extra.toString()}` : "";
+
+  const wrap = (rawRef) => {
+    try {
+      const resolved = new URL(rawRef.trim(), baseUrl).toString();
+      return `${proxyPrefix}/stream?url=${encodeURIComponent(resolved)}${extraStr}`;
+    } catch {
+      return rawRef;
+    }
+  };
+
+  return manifest
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith("#")) {
+        return line.replace(/URI="([^"]+)"/gi, (_m, uri) => `URI="${wrap(uri)}"`);
+      }
+      return wrap(trimmed);
+    })
+    .join("\n");
+}
+
+function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
+  if (hops > 6) {
+    res.writeHead(502, { "Access-Control-Allow-Origin": "*" });
+    res.end("Too many redirects");
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(targetUrl);
+  } catch {
+    res.writeHead(400, { "Access-Control-Allow-Origin": "*" });
+    res.end("Invalid URL");
+    return;
+  }
+
+  const client = parsed.protocol === "https:" ? https : http;
+  const headers = {
+    "User-Agent": ua || "VLC/3.0.20 LibVLC/3.0.20",
+    Accept: "*/*",
+  };
+  if (ref) headers["Referer"] = ref;
+  if (req.headers.range) headers["Range"] = req.headers.range;
+
+  const upstreamReq = client.get(
+    targetUrl,
+    { headers, timeout: 20000 },
+    (upstreamRes) => {
+      const status = upstreamRes.statusCode || 200;
+      if (status >= 300 && status < 400 && upstreamRes.headers.location) {
+        upstreamRes.resume();
+        let nextUrl;
+        try {
+          nextUrl = new URL(upstreamRes.headers.location, targetUrl).toString();
+        } catch {
+          nextUrl = upstreamRes.headers.location;
+        }
+        proxyStreamRequest(nextUrl, req, res, ua, ref, hops + 1);
+        return;
+      }
+
+      const contentType = String(upstreamRes.headers["content-type"] || "").toLowerCase();
+      const looksLikeM3U8 =
+        contentType.includes("mpegurl") || targetUrl.toLowerCase().split("?")[0].endsWith(".m3u8");
+
+      if (looksLikeM3U8 && status >= 200 && status < 300) {
+        const chunks = [];
+        upstreamRes.on("data", (chunk) => chunks.push(chunk));
+        upstreamRes.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf-8");
+          if (text.trimStart().startsWith("#EXTM3U")) {
+            const rewritten = rewriteM3U8(text, targetUrl, localProxyBaseUrl, ua, ref);
+            res.writeHead(200, {
+              "Content-Type": "application/vnd.apple.mpegurl",
+              "Access-Control-Allow-Origin": "*",
+              "Cache-Control": "no-store",
+            });
+            res.end(rewritten);
+          } else {
+            res.writeHead(status, {
+              "Content-Type": contentType || "video/mp2t",
+              "Access-Control-Allow-Origin": "*",
+            });
+            res.end(text);
+          }
+        });
+        return;
+      }
+
+      const respHeaders = {
+        "Content-Type": contentType || "video/mp2t",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+      };
+      if (upstreamRes.headers["content-length"]) {
+        respHeaders["Content-Length"] = upstreamRes.headers["content-length"];
+      }
+      if (upstreamRes.headers["content-range"]) {
+        respHeaders["Content-Range"] = upstreamRes.headers["content-range"];
+      }
+      if (upstreamRes.headers["accept-ranges"]) {
+        respHeaders["Accept-Ranges"] = upstreamRes.headers["accept-ranges"];
+      }
+
+      res.writeHead(status, respHeaders);
+      upstreamRes.pipe(res);
+    }
+  );
+
+  upstreamReq.on("error", (err) => {
+    if (!res.headersSent) {
+      res.writeHead(502, { "Access-Control-Allow-Origin": "*" });
+      res.end(err.message || "Upstream stream error");
+    }
+  });
+
+  req.on("close", () => {
+    upstreamReq.destroy();
+  });
+}
+
+function startLocalStreamProxy() {
+  return new Promise((resolve) => {
+    localProxyServer = http.createServer((req, res) => {
+      if (req.method === "OPTIONS") {
+        res.writeHead(204, {
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Allow-Methods": "GET, OPTIONS",
+          "Access-Control-Allow-Headers": "Range, Content-Type",
+        });
+        res.end();
+        return;
+      }
+
+      const parsed = new URL(req.url || "/", "http://127.0.0.1");
+      if (parsed.pathname !== "/stream") {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+
+      const target = parsed.searchParams.get("url");
+      const ua = parsed.searchParams.get("ua") || undefined;
+      const ref = parsed.searchParams.get("ref") || undefined;
+      if (!target || !/^https?:\/\//i.test(target)) {
+        res.writeHead(400, { "Access-Control-Allow-Origin": "*" });
+        res.end("Invalid stream url");
+        return;
+      }
+
+      proxyStreamRequest(target, req, res, ua, ref, 0);
+    });
+
+    localProxyServer.listen(0, "127.0.0.1", () => {
+      const addr = localProxyServer.address();
+      localProxyBaseUrl = `http://127.0.0.1:${addr.port}`;
+      resolve(localProxyBaseUrl);
+    });
+  });
+}
+
 function compareSemver(a, b) {
   const pa = String(a).replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
   const pb = String(b).replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -48,9 +220,7 @@ function fetchJson(url) {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           return resolve(fetchJson(res.headers.location));
         }
-        if (res.statusCode !== 200) {
-          return reject(new Error(`HTTP ${res.statusCode}`));
-        }
+        if (res.statusCode !== 200) return reject(new Error(`HTTP ${res.statusCode}`));
         let body = "";
         res.on("data", (chunk) => (body += chunk));
         res.on("end", () => {
@@ -72,9 +242,7 @@ function downloadFile(url, destPath) {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           return resolve(downloadFile(res.headers.location, destPath));
         }
-        if (res.statusCode !== 200) {
-          return reject(new Error(`Download HTTP ${res.statusCode}`));
-        }
+        if (res.statusCode !== 200) return reject(new Error(`Download HTTP ${res.statusCode}`));
         const file = fs.createWriteStream(destPath);
         res.pipe(file);
         file.on("finish", () => file.close(() => resolve(destPath)));
@@ -137,7 +305,6 @@ async function runAutoUpdateCheck(interactive) {
     }
 
     if (!interactive && settings.autoUpdate) {
-      // Automatic update when enabled in Settings
       await downloadAndLaunchUpdate(info.downloadUrl);
       return;
     }
@@ -182,9 +349,7 @@ function buildMenu() {
                 label: "Automatic Updates",
                 type: "checkbox",
                 checked: settings.autoUpdate,
-                click: (item) => {
-                  saveSettings({ autoUpdate: item.checked });
-                },
+                click: (item) => saveSettings({ autoUpdate: item.checked }),
               },
               {
                 label: "Check for Updates...",
@@ -207,9 +372,7 @@ function buildMenu() {
                 label: "Automatic Updates",
                 type: "checkbox",
                 checked: settings.autoUpdate,
-                click: (item) => {
-                  saveSettings({ autoUpdate: item.checked });
-                },
+                click: (item) => saveSettings({ autoUpdate: item.checked }),
               },
               {
                 label: "Check for Updates...",
@@ -294,6 +457,9 @@ function createWindow() {
   buildMenu();
 }
 
+ipcMain.on("smartks:get-proxy-url", (event) => {
+  event.returnValue = localProxyBaseUrl;
+});
 ipcMain.handle("smartks:get-auto-update", () => loadSettings().autoUpdate);
 ipcMain.handle("smartks:set-auto-update", (_e, enabled) => {
   saveSettings({ autoUpdate: Boolean(enabled) });
@@ -303,10 +469,10 @@ ipcMain.handle("smartks:set-auto-update", (_e, enabled) => {
 ipcMain.handle("smartks:check-update", () => checkForUpdateInfo());
 ipcMain.handle("smartks:install-update", (_e, downloadUrl) => downloadAndLaunchUpdate(downloadUrl));
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await startLocalStreamProxy();
   createWindow();
 
-  // Check for updates automatically 6 seconds after launch (respects autoUpdate setting)
   setTimeout(() => runAutoUpdateCheck(false), 6000);
   setInterval(() => runAutoUpdateCheck(false), 6 * 60 * 60 * 1000);
 
@@ -318,6 +484,13 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  if (localProxyServer) {
+    try {
+      localProxyServer.close();
+    } catch {
+      // ignore
+    }
+  }
   if (process.platform !== "darwin") {
     app.quit();
   }

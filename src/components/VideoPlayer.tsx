@@ -8,9 +8,64 @@ interface VideoPlayerProps {
   url: string;
   title: string;
   group?: string;
+  userAgent?: string;
+  referer?: string;
 }
 
-export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
+interface MpegtsPlayerLike {
+  attachMediaElement: (el: HTMLMediaElement) => void;
+  load: () => void;
+  play: () => Promise<void> | void;
+  pause: () => void;
+  unload: () => void;
+  detachMediaElement: () => void;
+  destroy: () => void;
+  on: (event: string, listener: (...args: unknown[]) => void) => void;
+}
+
+function buildProxiedUrl(
+  rawUrl: string,
+  userAgent?: string,
+  referer?: string
+): { url: string; via: "desktop" | "cloud" | "direct" } {
+  const desktop = typeof window !== "undefined" ? window.smartKsDesktop : undefined;
+  const params = new URLSearchParams({ url: rawUrl });
+  if (userAgent) params.set("ua", userAgent);
+  if (referer) params.set("ref", referer);
+
+  // Inside Smart KS MacBook / Windows Desktop App: always use the built-in zero-CORS local proxy!
+  if (desktop?.proxyBaseUrl) {
+    return {
+      url: `${desktop.proxyBaseUrl}/stream?${params.toString()}`,
+      via: "desktop",
+    };
+  }
+
+  // In HTTPS web browser: proxy http:// streams automatically to avoid Mixed Content blocks
+  const isHttpsPage =
+    typeof window !== "undefined" && window.location.protocol === "https:";
+  if (isHttpsPage && rawUrl.toLowerCase().startsWith("http://")) {
+    return {
+      url: `/api/stream?${params.toString()}`,
+      via: "cloud",
+    };
+  }
+
+  return { url: rawUrl, via: "direct" };
+}
+
+function looksLikeRawMpegTs(rawUrl: string): boolean {
+  const lower = rawUrl.toLowerCase().split("?")[0];
+  if (lower.endsWith(".ts")) return true;
+  if (lower.endsWith(".m3u8") || /\.(mp4|mkv|webm|mov|m4v)$/.test(lower)) return false;
+  // Common Xtream Codes live stream pattern: http://host:port/live/user/pass/12345 or /user/pass/12345
+  if (/\/live\/[^/]+\/[^/]+\/\d+$/i.test(lower) || /\/[^/]+\/[^/]+\/\d+$/i.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
+export function VideoPlayer({ url, title, group, userAgent, referer }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [errorUrl, setErrorUrl] = useState<string | null>(null);
@@ -23,65 +78,170 @@ export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
     const video = videoRef.current;
     if (!video || !url) return;
 
+    let cancelled = false;
     let hls: Hls | null = null;
-    let recoveredMedia = false;
+    let mpegtsPlayer: MpegtsPlayerLike | null = null;
 
-    const lower = url.toLowerCase();
-    const isDirectFile = /\.(mp4|mkv|webm|mov|m4v)(\?|$)/i.test(lower);
-    const useHls = !isDirectFile && Hls.isSupported();
+    const cleanupPlayers = () => {
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
+      if (mpegtsPlayer) {
+        try {
+          mpegtsPlayer.unload();
+          mpegtsPlayer.detachMediaElement();
+          mpegtsPlayer.destroy();
+        } catch {
+          // ignore
+        }
+        mpegtsPlayer = null;
+      }
+    };
 
-    if (useHls) {
-      // Low-RAM Smart TV tuned HLS.js configuration
-      hls = new Hls({
-        enableWorker: true,
-        lowLatencyMode: true,
-        maxBufferLength: 15,
-        maxMaxBufferLength: 30,
-        maxBufferSize: 20 * 1000 * 1000,
-        backBufferLength: 10,
-        fragLoadingMaxRetry: 4,
-        manifestLoadingMaxRetry: 3,
-      });
-      hls.loadSource(url);
-      hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        video.play().catch(() => {});
-      });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia && hls) {
-          recoveredMedia = true;
-          hls.recoverMediaError();
+    const startMpegTs = async (streamUrl: string, onFail: () => void) => {
+      try {
+        const mod = await import("mpegts.js");
+        const mpegts = mod.default;
+        if (cancelled || !mpegts.isSupported()) {
+          onFail();
           return;
         }
-        // Fallback to native <video> for raw MPEG-TS or direct MP4/MKV streams
-        if (hls) {
-          hls.destroy();
-          hls = null;
-        }
-        video.src = url;
-        video.play().catch(() => {
-          setErrorUrl(url);
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-            setErrorMsg(
-              "Stream unavailable or blocked by browser HTTP/CORS rules. Use the Smart KS Android/Desktop app for HTTP & MPEG-TS streams."
-            );
-          } else {
-            setErrorMsg("Unable to decode this stream in browser. Try the native Smart KS app.");
+        cleanupPlayers();
+        const player = mpegts.createPlayer(
+          {
+            type: "mpegts",
+            isLive: true,
+            url: streamUrl,
+          },
+          {
+            enableWorker: true,
+            enableStashBuffer: false,
+            liveBufferLatencyChasing: true,
+            autoCleanupSourceBuffer: true,
           }
+        ) as unknown as MpegtsPlayerLike;
+        mpegtsPlayer = player;
+        player.attachMediaElement(video);
+        player.on(mpegts.Events.ERROR, () => {
+          if (!cancelled) onFail();
         });
-      });
-    } else {
-      video.src = url;
-      video.play().catch(() => {});
-    }
+        player.load();
+        const p = player.play();
+        if (p && typeof (p as Promise<void>).catch === "function") {
+          (p as Promise<void>).catch(() => {});
+        }
+      } catch {
+        onFail();
+      }
+    };
+
+    const startHls = (streamUrl: string, canRetryWithCloudProxy: boolean) => {
+      if (cancelled) return;
+      cleanupPlayers();
+
+      let recoveredMedia = false;
+      const lower = url.toLowerCase().split("?")[0];
+      const isDirectFile = /\.(mp4|mkv|webm|mov|m4v)$/.test(lower);
+
+      if (isDirectFile) {
+        video.src = streamUrl;
+        video.play().catch(() => {});
+        return;
+      }
+
+      if (looksLikeRawMpegTs(url)) {
+        void startMpegTs(streamUrl, () => {
+          // If mpegts fails, try HLS in case server actually returns m3u8
+          if (cancelled || !Hls.isSupported()) {
+            setErrorUrl(url);
+            setErrorMsg("Unable to open this live stream (offline or unsupported codec).");
+            return;
+          }
+          const fallbackHls = new Hls({
+            enableWorker: true,
+            lowLatencyMode: true,
+            maxBufferLength: 15,
+            maxMaxBufferLength: 30,
+          });
+          hls = fallbackHls;
+          fallbackHls.loadSource(streamUrl);
+          fallbackHls.attachMedia(video);
+          fallbackHls.on(Hls.Events.MANIFEST_PARSED, () => {
+            video.play().catch(() => {});
+          });
+          fallbackHls.on(Hls.Events.ERROR, (_e, d) => {
+            if (d.fatal && !cancelled) {
+              setErrorUrl(url);
+              setErrorMsg("Stream offline or unsupported codec.");
+            }
+          });
+        });
+        return;
+      }
+
+      if (Hls.isSupported()) {
+        const instance = new Hls({
+          enableWorker: true,
+          lowLatencyMode: true,
+          maxBufferLength: 15,
+          maxMaxBufferLength: 30,
+          maxBufferSize: 20 * 1000 * 1000,
+          backBufferLength: 10,
+          fragLoadingMaxRetry: 3,
+          manifestLoadingMaxRetry: 2,
+        });
+        hls = instance;
+        instance.loadSource(streamUrl);
+        instance.attachMedia(video);
+        instance.on(Hls.Events.MANIFEST_PARSED, () => {
+          video.play().catch(() => {});
+        });
+        instance.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal || cancelled) return;
+
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
+            recoveredMedia = true;
+            instance.recoverMediaError();
+            return;
+          }
+
+          // If direct HTTPS hit CORS block in browser, retry via /api/stream cloud proxy!
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && canRetryWithCloudProxy) {
+            const params = new URLSearchParams({ url });
+            if (userAgent) params.set("ua", userAgent);
+            if (referer) params.set("ref", referer);
+            startHls(`/api/stream?${params.toString()}`, false);
+            return;
+          }
+
+          // If HLS manifest parsing failed, the stream may be raw MPEG-TS bytes -> switch to mpegts.js!
+          void startMpegTs(streamUrl, () => {
+            if (cancelled) return;
+            cleanupPlayers();
+            video.src = streamUrl;
+            video.play().catch(() => {
+              setErrorUrl(url);
+              setErrorMsg("Stream offline or codec unsupported on this device.");
+            });
+          });
+        });
+      } else {
+        video.src = streamUrl;
+        video.play().catch(() => {});
+      }
+    };
+
+    const resolved = buildProxiedUrl(url, userAgent, referer);
+    startHls(resolved.url, resolved.via === "direct");
 
     return () => {
-      if (hls) hls.destroy();
+      cancelled = true;
+      cleanupPlayers();
       video.removeAttribute("src");
       video.load();
     };
-  }, [url]);
+  }, [url, userAgent, referer]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -130,13 +290,10 @@ export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
         className="h-full w-full object-contain"
         onError={() => {
           setErrorUrl(url);
-          setErrorMsg(
-            "Stream offline, CORS-restricted, or requires native Android/Desktop app (MPEG-TS / HTTP)."
-          );
+          setErrorMsg("Stream offline or unsupported codec.");
         }}
       />
 
-      {/* Minimal Top Overlay */}
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-5 py-4 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity duration-200">
         <div className="min-w-0">
           {group && (

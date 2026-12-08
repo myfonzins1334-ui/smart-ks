@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 import { VideoPlayer } from "@/components/VideoPlayer";
@@ -27,12 +27,13 @@ const FAVORITES_KEY = "smartks_favorites";
 const MAC_KEY = "smartks_mac_address";
 const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
-const WEB_VERSION = "1.2.0";
+const WEB_VERSION = "1.3.0";
 const PAGE_SIZE = 60;
 
 interface DesktopBridge {
   version: string;
   platform: string;
+  proxyBaseUrl?: string;
   getAutoUpdate: () => Promise<boolean>;
   setAutoUpdate: (enabled: boolean) => Promise<boolean>;
   checkForUpdate: () => Promise<{
@@ -74,6 +75,7 @@ export default function TVPlayerPage() {
   const [showMacOverlay, setShowMacOverlay] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [origin, setOrigin] = useState("https://smart-ks-b7us.vercel.app");
+  const lastPlaylistStampRef = useRef<string>("");
 
   const loadPlaylist = useCallback(async (pl: PlaylistConfig) => {
     setLoadingChannels(true);
@@ -111,15 +113,28 @@ export default function TVPlayerPage() {
   }, []);
 
   const refreshFromServer = useCallback(
-    async (mac: string) => {
+    async (mac: string, force = false) => {
       try {
-        const res = await fetch(`/api/pair?mac=${encodeURIComponent(mac)}`);
+        const res = await fetch(`/api/pair?mac=${encodeURIComponent(mac)}`, {
+          cache: "no-store",
+        });
         if (!res.ok) return;
         const data = await res.json();
-        if (data.playlists && data.playlists.length > 0) {
-          setPlaylists(data.playlists);
-          setShowMacOverlay(false);
-          void loadPlaylist(data.playlists[0]);
+        const incoming: PlaylistConfig[] = Array.isArray(data.playlists) ? data.playlists : [];
+        if (incoming.length > 0) {
+          const stamp = `${incoming[0].id}:${incoming[0].updatedAt}`;
+          if (force || stamp !== lastPlaylistStampRef.current) {
+            lastPlaylistStampRef.current = stamp;
+            setPlaylists(incoming);
+            setShowMacOverlay(false);
+            void loadPlaylist(incoming[0]);
+          }
+        } else if (lastPlaylistStampRef.current !== "") {
+          // Playlist was remotely deleted via /mylist
+          lastPlaylistStampRef.current = "";
+          setPlaylists([]);
+          setChannels([]);
+          setSelectedChannel(null);
         }
       } catch {
         // ignore
@@ -165,9 +180,10 @@ export default function TVPlayerPage() {
         if (data.macAddress) {
           localStorage.setItem(MAC_KEY, data.macAddress);
           setMacAddress(data.macAddress);
-          const loadedPlaylists = data.playlists || [];
+          const loadedPlaylists: PlaylistConfig[] = data.playlists || [];
           setPlaylists(loadedPlaylists);
           if (loadedPlaylists.length > 0) {
+            lastPlaylistStampRef.current = `${loadedPlaylists[0].id}:${loadedPlaylists[0].updatedAt}`;
             void loadPlaylist(loadedPlaylists[0]);
           }
         }
@@ -175,11 +191,13 @@ export default function TVPlayerPage() {
       .catch(() => {});
   }, [loadPlaylist]);
 
+  // Continuously sync playlists pushed remotely from /mylist to this device's MAC address
   useEffect(() => {
-    if (!macAddress || playlists.length > 0) return;
+    if (!macAddress) return;
+    const intervalMs = playlists.length === 0 ? 4000 : 10000;
     const interval = setInterval(() => {
-      void refreshFromServer(macAddress);
-    }, 4000);
+      void refreshFromServer(macAddress, false);
+    }, intervalMs);
     return () => clearInterval(interval);
   }, [macAddress, playlists.length, refreshFromServer]);
 
@@ -239,7 +257,7 @@ export default function TVPlayerPage() {
       if (e.key === "0" || kc === 48) {
         if (macAddress) {
           e.preventDefault();
-          void refreshFromServer(macAddress);
+          void refreshFromServer(macAddress, true);
         }
         return;
       }
@@ -651,7 +669,7 @@ export default function TVPlayerPage() {
           </button>
 
           <button
-            onClick={() => macAddress && refreshFromServer(macAddress)}
+            onClick={() => macAddress && refreshFromServer(macAddress, true)}
             className="rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1.5 text-zinc-400 hover:text-white transition"
             title="Reload Playlist (0)"
           >
@@ -788,6 +806,8 @@ export default function TVPlayerPage() {
               url={selectedChannel.url}
               title={selectedChannel.name}
               group={selectedChannel.group}
+              userAgent={selectedChannel.userAgent}
+              referer={selectedChannel.referer}
             />
           ) : (
             <div className="flex h-full items-center justify-center rounded-xl border border-white/[0.07] bg-[#08080B] text-[13px] text-zinc-500">
