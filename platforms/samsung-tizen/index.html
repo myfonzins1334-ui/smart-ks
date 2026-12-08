@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart KS — Samsung Tizen</title>
+  <style>
+    body { margin: 0; background: #09090b; color: #fff; font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; }
+  </style>
+</head>
+<body>
+  <div id="loader">Loading Smart KS...</div>
+  <script>
+    // Replace with your 24/7 hosted Smart KS URL (e.g. https://smart-ks.vercel.app/tv)
+    var SMART_KS_URL = "https://smart-ks.vercel.app/tv";
+    if (window.tizen && tizen.tvinputdevice) {
+      try {
+        tizen.tvinputdevice.registerKey("MediaPlayPause");
+        tizen.tvinputdevice.registerKey("MediaPlay");
+        tizen.tvinputdevice.registerKey("MediaPause");
+        tizen.tvinputdevice.registerKey("MediaStop");
+      } catch (e) {}
+    }
+    window.location.replace(SMART_KS_URL);
+  </script>
+</body>
+</html>

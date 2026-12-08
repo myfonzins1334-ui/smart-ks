@@ -1,0 +1,13 @@
+{
+  "id": "com.smartks.player",
+  "version": "1.0.0",
+  "vendor": "Smart KS",
+  "type": "web",
+  "main": "index.html",
+  "title": "Smart KS",
+  "bgColor": "#09090b",
+  "iconColor": "#6366f1",
+  "largeIcon": "icon130.png",
+  "icon": "icon80.png",
+  "disableBackHistoryAPI": true
+}

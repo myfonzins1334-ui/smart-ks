@@ -1,0 +1,35 @@
+name: Smart KS CI & TV Packages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  package-tv-widgets:
+    runs-on: ubuntu-latest
+    needs: build-web
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package Samsung Tizen & LG webOS ZIPs
+        run: |
+          mkdir -p dist
+          (cd platforms/samsung-tizen && zip -r ../../dist/smartks-samsung-tizen.zip .)
+          (cd platforms/lg-webos && zip -r ../../dist/smartks-lg-webos.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smartks-tv-packages
+          path: dist/*.zip

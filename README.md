@@ -1,36 +1,21 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Smart KS — Free Multi-Platform IPTV Player
 
-## Getting Started
+Smart KS is a 100% free, 24/7 cloud-paired IPTV media player supporting **Android TV / Box / Fire TV**, **Samsung Tizen**, **LG webOS**, and **any Web Browser**.
 
-First, run the development server:
+## Features
+- **QR Code & 6-Char Pairing (`/tv` & `/mylist`)**: Pair any TV in seconds without typing URLs on a remote.
+- **Server-Side M3U & Xtream Codes Parser (`/api/m3u`)**: Offloads heavy 20,000+ channel playlists from low-RAM TVs.
+- **10-Foot TV Player UI (`/tv`)**: Full D-Pad (`↑`/`↓`) remote support, Live TV / Movies / Series tabs, Favorites, Search, and HLS.js playback.
+- **24/7 Download Hub (`/downloads`)**: Ready for GitHub Releases, Samsung USB (`userwidget`), and LG webOS.
 
+## Deploy 24/7 for Free (GitHub + Vercel)
+1. Push this repository to your GitHub account.
+2. Import the repository at [vercel.com/new](https://vercel.com/new) (Free Hobby tier).
+3. Your site, API, pairing portal (`/mylist`), and TV player (`/tv`) are live 24/7!
+4. Update `SMART_KS_URL` in `platforms/samsung-tizen/index.html` and `platforms/lg-webos/index.html` with your live URL.
+
+## Local Development
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
