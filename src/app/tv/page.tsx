@@ -31,7 +31,7 @@ const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
 const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
-const WEB_VERSION = "1.6.0";
+const WEB_VERSION = "1.7.0";
 const PAGE_SIZE = 60;
 
 interface DesktopBridge {
@@ -56,9 +56,17 @@ declare global {
 }
 
 export default function TVPlayerPage() {
+  const [startupPhase, setStartupPhase] = useState<"prompt" | "loading_public" | "ready">("prompt");
+  const [loadPercent, setLoadPercent] = useState(0);
+  const [loadStepLabel, setLoadStepLabel] = useState("Preparing...");
+  const [loadedPublicCount, setLoadedPublicCount] = useState(0);
+
   const [isAppMode, setIsAppMode] = useState(false);
   const [sourceMode, setSourceMode] = useState<"private" | "public">("private");
-  const [activePublicPack, setActivePublicPack] = useState<string>("albanian");
+  const startupPhaseRef = useRef<"prompt" | "loading_public" | "ready">("prompt");
+  const sourceModeRef = useRef<"private" | "public">("private");
+  const registeringPublicRef = useRef(false);
+  const [activePublicPack, setActivePublicPack] = useState<string>("all");
   const [macAddress, setMacAddress] = useState<string>("");
   const [playlists, setPlaylists] = useState<PlaylistConfig[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -154,6 +162,82 @@ export default function TVPlayerPage() {
     }
   }, []);
 
+  // Registers ALL 5,000+ public channels sequentially with strict 0% -> 100% blocking progress
+  const registerAllPublicChannels = useCallback(async () => {
+    if (registeringPublicRef.current) return;
+    registeringPublicRef.current = true;
+    startupPhaseRef.current = "loading_public";
+    sourceModeRef.current = "public";
+    setStartupPhase("loading_public");
+    setLoadPercent(0);
+    setLoadedPublicCount(0);
+    setLoadStepLabel("Starting registration...");
+    setLoadError(null);
+
+    if (playlists.length > 0 && !lastPlaylistStampRef.current) {
+      lastPlaylistStampRef.current = `${playlists[0].id}:${playlists[0].updatedAt}`;
+    }
+
+    const merged: Channel[] = [];
+    const seenByUrl = new Set<string>();
+    const groupSet = new Set<string>();
+    let counter = 1;
+
+    try {
+      for (let i = 0; i < PUBLIC_PACKS.length; i++) {
+        const pack = PUBLIC_PACKS[i];
+        setLoadStepLabel(`Registering ${pack.label} (${i + 1}/${PUBLIC_PACKS.length})...`);
+        try {
+          const res = await fetch(`/api/public?pack=${encodeURIComponent(pack.id)}`);
+          if (res.ok) {
+            const data = await res.json();
+            const packChannels: Channel[] = Array.isArray(data.channels) ? data.channels : [];
+            for (const ch of packChannels) {
+              if (!ch.url || seenByUrl.has(ch.url)) continue;
+              seenByUrl.add(ch.url);
+              const groupLabel = pack.label;
+              groupSet.add(groupLabel);
+              merged.push({
+                ...ch,
+                id: `pub-${counter++}`,
+                group: groupLabel,
+              });
+            }
+          }
+        } catch {
+          // Continue to remaining packs if one pack fails
+        }
+
+        const pct = Math.round(((i + 1) / PUBLIC_PACKS.length) * 100);
+        setLoadPercent(pct);
+        setLoadedPublicCount(merged.length);
+      }
+
+      setLoadStepLabel("Registration complete (100%)");
+      setLoadPercent(100);
+
+      // Brief hold at 100% so user clearly sees completion before entering player
+      await new Promise((r) => setTimeout(r, 350));
+
+      setSourceMode("public");
+      setActivePublicPack("all");
+      setChannels(merged);
+      setGroups(["All", ...Array.from(groupSet)]);
+      setPlaylistFormat("public");
+      setSelectedGroup("All");
+      setActiveKind("all");
+      setPage(0);
+      setShowMacOverlay(false);
+      if (merged.length > 0) {
+        setSelectedChannel(merged[0]);
+      }
+      startupPhaseRef.current = "ready";
+      setStartupPhase("ready");
+    } finally {
+      registeringPublicRef.current = false;
+    }
+  }, [playlists]);
+
   const refreshFromServer = useCallback(
     async (mac: string, force = false) => {
       try {
@@ -167,6 +251,7 @@ export default function TVPlayerPage() {
           const stamp = `${incoming[0].id}:${incoming[0].updatedAt}`;
           if (force || stamp !== lastPlaylistStampRef.current) {
             lastPlaylistStampRef.current = stamp;
+            sourceModeRef.current = "private";
             setPlaylists(incoming);
             setShowMacOverlay(false);
             void loadPlaylist(incoming[0]);
@@ -186,6 +271,26 @@ export default function TVPlayerPage() {
     [loadPlaylist, sourceMode]
   );
 
+  const enterPrivateMode = useCallback(() => {
+    startupPhaseRef.current = "ready";
+    sourceModeRef.current = "private";
+    setStartupPhase("ready");
+    setSourceMode("private");
+    if (playlists.length > 0) {
+      lastPlaylistStampRef.current = `${playlists[0].id}:${playlists[0].updatedAt}`;
+      setShowMacOverlay(false);
+      void loadPlaylist(playlists[0]);
+    } else {
+      setChannels([]);
+      setSelectedChannel(null);
+      setShowMacOverlay(true);
+      if (macAddress) {
+        void refreshFromServer(macAddress, true);
+      }
+    }
+  }, [playlists, loadPlaylist, macAddress, refreshFromServer]);
+
+  // Initialize device MAC & settings (without bypassing the startup Yes/No choice!)
   useEffect(() => {
     const existingMac = localStorage.getItem(MAC_KEY) || undefined;
     fetch("/api/pair", {
@@ -239,19 +344,23 @@ export default function TVPlayerPage() {
           const loadedPlaylists: PlaylistConfig[] = data.playlists || [];
           setPlaylists(loadedPlaylists);
           if (loadedPlaylists.length > 0) {
-            lastPlaylistStampRef.current = `${loadedPlaylists[0].id}:${loadedPlaylists[0].updatedAt}`;
-            void loadPlaylist(loadedPlaylists[0]);
+            const stamp = `${loadedPlaylists[0].id}:${loadedPlaylists[0].updatedAt}`;
+            if (startupPhaseRef.current === "ready" && sourceModeRef.current === "private") {
+              lastPlaylistStampRef.current = stamp;
+              setShowMacOverlay(false);
+              void loadPlaylist(loadedPlaylists[0]);
+            } else if (sourceModeRef.current === "public") {
+              lastPlaylistStampRef.current = stamp;
+            }
           }
         }
       })
       .catch(() => {});
   }, [loadPlaylist]);
 
-  // 5000+ viewer scale-safe MAC sync:
-  // - While waiting unpaired on the MAC screen: poll every 6s (auto-stops after 5 min; press 0 anytime).
-  // - While actively watching: check once every 15–18 min (jittered to prevent thundering herd; press 0 anytime).
+  // 5000+ viewer scale-safe MAC sync (only active after user finishes startup prompt)
   useEffect(() => {
-    if (!macAddress) return;
+    if (startupPhase !== "ready" || !macAddress) return;
     if (playlists.length === 0 && channels.length === 0) {
       let ticks = 0;
       const interval = setInterval(() => {
@@ -270,7 +379,7 @@ export default function TVPlayerPage() {
       void refreshFromServer(macAddress, false);
     }, 15 * 60 * 1000 + jitterMs);
     return () => clearInterval(interval);
-  }, [macAddress, playlists.length, channels.length, refreshFromServer]);
+  }, [startupPhase, macAddress, playlists.length, channels.length, refreshFromServer]);
 
   useEffect(() => {
     if (!autoUpdate) return;
@@ -322,6 +431,7 @@ export default function TVPlayerPage() {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (startupPhase !== "ready") return;
       if (document.activeElement?.tagName === "INPUT") return;
       const kc = e.keyCode;
 
@@ -374,7 +484,15 @@ export default function TVPlayerPage() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filteredChannels, selectedChannel, macAddress, channels.length, showSettings, refreshFromServer]);
+  }, [
+    startupPhase,
+    filteredChannels,
+    selectedChannel,
+    macAddress,
+    channels.length,
+    showSettings,
+    refreshFromServer,
+  ]);
 
   function toggleFavorite(url: string) {
     const next = favorites.includes(url)
@@ -455,6 +573,88 @@ export default function TVPlayerPage() {
     setUpdateStatus("Downloading update installer...");
     await window.smartKsDesktop.installUpdate(pendingUpdateUrl);
     setUpdateStatus("Installer downloaded and opened.");
+  }
+
+  // 1. STARTUP CHOICE SCREEN (Shown every time the app opens)
+  if (startupPhase === "prompt") {
+    return (
+      <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col items-center justify-center p-6">
+        <div className="w-full max-w-lg rounded-2xl border border-white/[0.1] bg-[#0A0A0D] p-8 sm:p-10 text-center space-y-6 shadow-2xl">
+          <div className="flex justify-center">
+            <Logo size={42} showWordmark={false} />
+          </div>
+
+          <div className="space-y-2">
+            <h1 className="text-2xl font-semibold tracking-[-0.03em] text-white">
+              Load 5,000+ Free Public Channels?
+            </h1>
+            <p className="text-[13px] leading-relaxed text-zinc-400">
+              Choose whether to register all 5,000+ free public live channels (Shqip, Sports,
+              Movies, News, Music, Europe &amp; USA), or skip straight to your private M3U
+              playlist sent via web.
+            </p>
+          </div>
+
+          {macAddress && (
+            <div className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] bg-[#050507] px-3.5 py-1.5 font-mono text-[12px] text-zinc-300">
+              <span className="text-zinc-500">MAC</span>
+              <span>{macAddress}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-3 pt-2">
+            <button
+              type="button"
+              autoFocus
+              onClick={() => void registerAllPublicChannels()}
+              className="w-full rounded-xl bg-white px-5 py-3.5 text-[14px] font-medium text-black transition hover:bg-zinc-200 focus:outline-none focus:ring-2 focus:ring-white/60"
+            >
+              Yes — Register 5,000+ Free Channels
+            </button>
+
+            <button
+              type="button"
+              onClick={enterPrivateMode}
+              className="w-full rounded-xl border border-white/[0.14] bg-white/[0.03] px-5 py-3.5 text-[14px] font-medium text-zinc-100 transition hover:border-white/30 hover:bg-white/[0.07] focus:outline-none focus:ring-2 focus:ring-white/60"
+            >
+              {playlists.length > 0
+                ? "No — Open My Private M3U Channels"
+                : "No — Go Directly to My M3U (MAC Address)"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. STRICT BLOCKING 0% -> 100% REGISTRATION PROGRESS SCREEN
+  if (startupPhase === "loading_public") {
+    return (
+      <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col items-center justify-center p-6 select-none">
+        <div className="w-full max-w-md rounded-2xl border border-white/[0.1] bg-[#0A0A0D] p-8 sm:p-10 text-center space-y-6 shadow-2xl">
+          <div className="flex justify-center">
+            <Logo size={38} showWordmark={false} />
+          </div>
+
+          <div>
+            <div className="font-mono text-5xl font-semibold tracking-tight text-white">
+              {loadPercent}%
+            </div>
+            <p className="mt-2 text-[13px] font-medium text-zinc-300">{loadStepLabel}</p>
+            <p className="mt-1 font-mono text-[11px] text-zinc-500">
+              {loadedPublicCount.toLocaleString()} channels registered · Please wait until 100%
+            </p>
+          </div>
+
+          <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <div
+              className="h-full rounded-full bg-white transition-all duration-300"
+              style={{ width: `${loadPercent}%` }}
+            />
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const myListUrl = `${origin}/mylist?mac=${encodeURIComponent(macAddress)}`;
@@ -630,7 +830,7 @@ export default function TVPlayerPage() {
     </div>
   ) : null;
 
-  // Device MAC + Public TV Hub (NO Overview / NO Download buttons inside Installed App Mode!)
+  // 3. DEVICE MAC ADDRESS SCREEN (when user chose Private M3U and no playlist is sent yet)
   if (channels.length === 0 || showMacOverlay) {
     return (
       <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col">
@@ -669,7 +869,6 @@ export default function TVPlayerPage() {
         </header>
 
         <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 p-6">
-          {/* Private MAC Card */}
           <div className="grid w-full gap-7 rounded-2xl border border-white/[0.09] bg-[#0A0A0D] p-7 sm:p-8 md:grid-cols-[190px_1fr] items-center">
             <div className="mx-auto flex flex-col items-center rounded-xl bg-white p-3.5">
               {macAddress ? (
@@ -715,6 +914,13 @@ export default function TVPlayerPage() {
                   <RefreshCw className={`h-3.5 w-3.5 ${loadingChannels ? "animate-spin" : ""}`} />
                   Check Private Playlist (0)
                 </button>
+                <button
+                  onClick={() => void registerAllPublicChannels()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.03] px-4 py-2 text-[12px] font-medium text-zinc-200 hover:bg-white/[0.07] transition"
+                >
+                  <Globe className="h-3.5 w-3.5" />
+                  Load 5,000+ Public Channels
+                </button>
                 {!isAppMode && (
                   <Link
                     href={`/mylist?mac=${encodeURIComponent(macAddress)}`}
@@ -726,41 +932,15 @@ export default function TVPlayerPage() {
               </div>
             </div>
           </div>
-
-          {/* Public Free Live TV Packs (Sports, Movies, News, Music, 12+ Countries with Backup Mirrors) */}
-          <div className="rounded-2xl border border-white/[0.09] bg-[#0A0A0D] p-6">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <Globe className="h-4 w-4 text-zinc-400" />
-                <h2 className="text-[14px] font-semibold text-white">Public Live Channels</h2>
-              </div>
-              <span className="text-[11px] font-mono text-zinc-500">
-                Free-to-Air · Multi-Mirror Backup
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {PUBLIC_PACKS.map((pack) => (
-                <button
-                  key={pack.id}
-                  onClick={() => void loadPublicPack(pack.id)}
-                  disabled={loadingChannels}
-                  className="rounded-xl border border-white/[0.1] bg-[#050507] px-3.5 py-2 text-[12px] font-medium text-zinc-200 hover:border-white/30 hover:bg-white hover:text-black transition disabled:opacity-50"
-                >
-                  {pack.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </main>
       </div>
     );
   }
 
+  // 4. MAIN PLAYER VIEW
   return (
     <div className="flex h-screen flex-col bg-[#050507] text-zinc-100 overflow-hidden">
       {settingsModal}
-      {/* Pure Minimal Player Top Bar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#050507] px-4">
         <div className="flex items-center gap-2.5">
           <button
@@ -793,10 +973,15 @@ export default function TVPlayerPage() {
           <div className="flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-0.5 ml-1">
             <button
               onClick={() => {
+                sourceModeRef.current = "private";
                 if (playlists.length > 0) {
+                  lastPlaylistStampRef.current = `${playlists[0].id}:${playlists[0].updatedAt}`;
+                  setShowMacOverlay(false);
                   void loadPlaylist(playlists[0]);
                 } else {
+                  setSourceMode("private");
                   setShowMacOverlay(true);
+                  if (macAddress) void refreshFromServer(macAddress, true);
                 }
               }}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
@@ -811,7 +996,7 @@ export default function TVPlayerPage() {
             <button
               onClick={() => {
                 if (sourceMode !== "public") {
-                  void loadPublicPack(activePublicPack);
+                  void registerAllPublicChannels();
                 }
               }}
               className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
@@ -891,7 +1076,9 @@ export default function TVPlayerPage() {
           <button
             onClick={() =>
               sourceMode === "public"
-                ? void loadPublicPack(activePublicPack)
+                ? activePublicPack === "all"
+                  ? void registerAllPublicChannels()
+                  : void loadPublicPack(activePublicPack)
                 : macAddress && void refreshFromServer(macAddress, true)
             }
             className="rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1.5 text-zinc-400 hover:text-white transition"
@@ -910,25 +1097,10 @@ export default function TVPlayerPage() {
         </div>
       </header>
 
-      {/* Main Player Layout */}
       <div className="flex flex-1 overflow-hidden">
         {sidebarOpen && (
           <aside className="flex w-72 shrink-0 flex-col border-r border-white/[0.07] bg-[#070709]">
             <div className="border-b border-white/[0.07] p-2.5 space-y-2">
-              {sourceMode === "public" && (
-                <select
-                  value={activePublicPack}
-                  onChange={(e) => void loadPublicPack(e.target.value)}
-                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-[12px] font-medium text-white focus:border-white/30 focus:outline-none"
-                >
-                  {PUBLIC_PACKS.map((p) => (
-                    <option key={p.id} value={p.id} className="bg-[#0C0C10]">
-                      Public: {p.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-
               <select
                 value={selectedGroup}
                 onChange={(e) => {

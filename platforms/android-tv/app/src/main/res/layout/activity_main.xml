@@ -146,7 +146,7 @@
             android:textSize="10sp" />
     </LinearLayout>
 
-    <!-- Minimalist MAC Pairing Screen -->
+    <!-- Minimalist MAC Pairing Screen (hidden behind startup prompt until chosen) -->
     <LinearLayout
         android:id="@+id/pairingScreen"
         android:layout_width="match_parent"
@@ -154,7 +154,8 @@
         android:background="#050507"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="28dp">
+        android:padding="28dp"
+        android:visibility="gone">
 
         <LinearLayout
             android:layout_width="560dp"
@@ -167,7 +168,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="SMART KS  •  v1.6.0"
+                android:text="SMART KS  •  v1.7.0"
                 android:letterSpacing="0.14"
                 android:textColor="#A1A1AA"
                 android:textSize="11sp"
@@ -246,7 +247,7 @@
                     android:focusable="true"
                     android:paddingStart="18dp"
                     android:paddingEnd="18dp"
-                    android:text="Public TV (Next)"
+                    android:text="5,000+ Public TV"
                     android:textAllCaps="false"
                     android:textColor="@color/button_text"
                     android:textSize="13sp" />
@@ -371,6 +372,158 @@
                 android:textAllCaps="false"
                 android:textColor="@color/button_text"
                 android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Startup Choice Screen (Asked every time Smart KS opens) -->
+    <LinearLayout
+        android:id="@+id/startupPromptScreen"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#050507"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp">
+
+        <LinearLayout
+            android:layout_width="540dp"
+            android:layout_height="wrap_content"
+            android:background="#0C0C10"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:padding="32dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:text="SMART KS  •  v1.7.0"
+                android:textColor="#A1A1AA"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:text="Load 5,000+ Free Public Channels?"
+                android:textColor="#FFFFFF"
+                android:textSize="24sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center"
+                android:text="Register all 5,000+ free public TV channels (Shqip, Sports, Movies, News, Europe &amp; USA), or go directly to your private M3U playlist."
+                android:textColor="#A1A1AA"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvStartupMac"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="#050507"
+                android:fontFamily="monospace"
+                android:paddingStart="16dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="16dp"
+                android:paddingBottom="8dp"
+                android:text="MAC: --:--:--:--:--:--"
+                android:textColor="#D4D4D8"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnStartupYes"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="22dp"
+                android:background="@drawable/button_selector"
+                android:focusable="true"
+                android:text="Yes — Register 5,000+ Free Channels"
+                android:textAllCaps="false"
+                android:textColor="@color/button_text"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnStartupNo"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/button_selector"
+                android:focusable="true"
+                android:text="No — Open My Private M3U Channels"
+                android:textAllCaps="false"
+                android:textColor="@color/button_text"
+                android:textSize="14sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Blocking 0% -> 100% Public Registration Progress Screen -->
+    <LinearLayout
+        android:id="@+id/publicLoadingScreen"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#050507"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="460dp"
+            android:layout_height="wrap_content"
+            android:background="#0C0C10"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:padding="32dp">
+
+            <TextView
+                android:id="@+id/tvLoadingPercent"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="0%"
+                android:textColor="#FFFFFF"
+                android:textSize="48sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvLoadingStep"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="Preparing public channels..."
+                android:textColor="#D4D4D8"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/tvLoadingCount"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:fontFamily="monospace"
+                android:text="0 channels registered • Please wait until 100%"
+                android:textColor="#71717A"
+                android:textSize="11sp" />
+
+            <ProgressBar
+                android:id="@+id/pbLoading"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="10dp"
+                android:layout_marginTop="20dp"
+                android:max="100"
+                android:progress="0"
+                android:progressTint="#FFFFFF"
+                android:progressBackgroundTint="#26FFFFFF" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

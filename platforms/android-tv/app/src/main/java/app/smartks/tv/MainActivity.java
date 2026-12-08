@@ -12,6 +12,7 @@ import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
@@ -37,9 +38,11 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,8 +53,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
     private static final String KEY_QUALITY = "quality_mode";
-    private static final int CURRENT_VERSION_CODE = 10600;
-    private static final String CURRENT_VERSION_NAME = "1.6.0";
+    private static final int CURRENT_VERSION_CODE = 10700;
+    private static final String CURRENT_VERSION_NAME = "1.7.0";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -65,7 +68,14 @@ public final class MainActivity extends AppCompatActivity {
     private View pairingScreen;
     private View sidebarPanel;
     private View settingsOverlay;
+    private View startupPromptScreen;
+    private View publicLoadingScreen;
     private View nowPlayingBanner;
+    private TextView tvStartupMac;
+    private TextView tvLoadingPercent;
+    private TextView tvLoadingStep;
+    private TextView tvLoadingCount;
+    private ProgressBar pbLoading;
     private TextView tvMacAddress;
     private TextView tvSidebarMac;
     private TextView tvPairingStatus;
@@ -95,8 +105,10 @@ public final class MainActivity extends AppCompatActivity {
     private int currentChannelIdx = -1;
     private int currentBackupAttempt = -1;
     private int currentReconnectAttempt = 0;
-    private int currentPublicPackIdx = 0;
     private int unpairedPollCount = 0;
+    private boolean startupCompleted = false;
+    private boolean publicRegistrationBusy = false;
+    private JSONObject cachedPrivatePlaylist = null;
     private boolean pollingActive = false;
     private long lastBackPress = 0;
 
@@ -133,7 +145,14 @@ public final class MainActivity extends AppCompatActivity {
         pairingScreen = findViewById(R.id.pairingScreen);
         sidebarPanel = findViewById(R.id.sidebarPanel);
         settingsOverlay = findViewById(R.id.settingsOverlay);
+        startupPromptScreen = findViewById(R.id.startupPromptScreen);
+        publicLoadingScreen = findViewById(R.id.publicLoadingScreen);
         nowPlayingBanner = findViewById(R.id.nowPlayingBanner);
+        tvStartupMac = findViewById(R.id.tvStartupMac);
+        tvLoadingPercent = findViewById(R.id.tvLoadingPercent);
+        tvLoadingStep = findViewById(R.id.tvLoadingStep);
+        tvLoadingCount = findViewById(R.id.tvLoadingCount);
+        pbLoading = findViewById(R.id.pbLoading);
         tvMacAddress = findViewById(R.id.tvMacAddress);
         tvSidebarMac = findViewById(R.id.tvSidebarMac);
         tvPairingStatus = findViewById(R.id.tvPairingStatus);
@@ -155,6 +174,8 @@ public final class MainActivity extends AppCompatActivity {
         Button btnCheckUpdateNow = findViewById(R.id.btnCheckUpdateNow);
         Button btnShowMac = findViewById(R.id.btnShowMac);
         Button btnCloseSettings = findViewById(R.id.btnCloseSettings);
+        Button btnStartupYes = findViewById(R.id.btnStartupYes);
+        Button btnStartupNo = findViewById(R.id.btnStartupNo);
 
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         autoUpdateEnabled = sp.getBoolean(KEY_AUTO_UPDATE, true);
@@ -162,6 +183,7 @@ public final class MainActivity extends AppCompatActivity {
         deviceMac = getOrCreatePersistentMac();
 
         tvMacAddress.setText(deviceMac);
+        tvStartupMac.setText("MAC: " + deviceMac);
         tvSidebarMac.setText(deviceMac + " • 0 Reload • Menu Settings");
         tvSettingsMeta.setText("Smart KS v" + CURRENT_VERSION_NAME + " • MAC " + deviceMac);
         updateQualityButtonText();
@@ -177,7 +199,10 @@ public final class MainActivity extends AppCompatActivity {
         rvChannels.setAdapter(adapter);
 
         btnReload.setOnClickListener(v -> checkServerPlaylist(true));
-        btnDemo.setOnClickListener(v -> loadPublicDemo());
+        btnDemo.setOnClickListener(v -> registerAllPublicChannelsWithProgress());
+        btnStartupYes.setOnClickListener(v -> registerAllPublicChannelsWithProgress());
+        btnStartupNo.setOnClickListener(v -> enterPrivateM3UMode());
+        btnStartupYes.requestFocus();
         btnPairingSettings.setOnClickListener(v -> openSettings());
         btnSidebarSettings.setOnClickListener(v -> openSettings());
         btnCloseSettings.setOnClickListener(v -> closeSettings());
@@ -213,7 +238,10 @@ public final class MainActivity extends AppCompatActivity {
         });
 
         playerView.setOnClickListener(v -> {
-            if (pairingScreen.getVisibility() != View.VISIBLE
+            if (!publicRegistrationBusy
+                    && startupPromptScreen.getVisibility() != View.VISIBLE
+                    && publicLoadingScreen.getVisibility() != View.VISIBLE
+                    && pairingScreen.getVisibility() != View.VISIBLE
                     && settingsOverlay.getVisibility() != View.VISIBLE) {
                 sidebarPanel.setVisibility(
                         sidebarPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE
@@ -370,7 +398,7 @@ public final class MainActivity extends AppCompatActivity {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
-                .setUserAgent("SmartKS-Android/1.6");
+                .setUserAgent("SmartKS-Android/1.7");
 
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(trackSelector)
@@ -427,25 +455,126 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void registerAndSync() {
-        tvPairingStatus.setText("Connecting to Smart KS cloud...");
         executor.execute(() -> {
             try {
                 JSONObject res = ApiClient.registerDevice(deviceMac);
                 JSONArray playlists = res.optJSONArray("playlists");
                 if (playlists != null && playlists.length() > 0) {
-                    loadPlaylistObject(playlists.getJSONObject(0));
-                } else {
-                    mainHandler.post(() -> {
-                        tvPairingStatus.setText("Waiting for playlist... (Press 0 to reload)");
-                        startPolling();
-                    });
+                    JSONObject first = playlists.getJSONObject(0);
+                    cachedPrivatePlaylist = first;
+                    if (publicRegistrationBusy || (startupCompleted && !allChannels.isEmpty())) {
+                        // Do not hijack Public TV session with a pre-existing playlist
+                        lastPlaylistStamp = first.optString("id", "") + ":" + first.optString("updatedAt", "");
+                    }
                 }
-            } catch (Exception e) {
+            } catch (Exception ignored) {
+                // Will retry when user enters private M3U mode
+            }
+        });
+    }
+
+    private void enterPrivateM3UMode() {
+        startupCompleted = true;
+        startupPromptScreen.setVisibility(View.GONE);
+        publicLoadingScreen.setVisibility(View.GONE);
+        if (cachedPrivatePlaylist != null) {
+            pairingScreen.setVisibility(View.VISIBLE);
+            JSONObject pl = cachedPrivatePlaylist;
+            lastPlaylistStamp = pl.optString("id", "") + ":" + pl.optString("updatedAt", "");
+            executor.execute(() -> loadPlaylistObject(pl));
+        } else {
+            pairingScreen.setVisibility(View.VISIBLE);
+            tvPairingStatus.setText("Checking server for your M3U playlist...");
+            checkServerPlaylist(true);
+            startPolling();
+        }
+    }
+
+    private void registerAllPublicChannelsWithProgress() {
+        if (publicRegistrationBusy) return;
+        publicRegistrationBusy = true;
+        if (cachedPrivatePlaylist != null && lastPlaylistStamp.isEmpty()) {
+            lastPlaylistStamp = cachedPrivatePlaylist.optString("id", "") + ":"
+                    + cachedPrivatePlaylist.optString("updatedAt", "");
+        }
+        startupPromptScreen.setVisibility(View.GONE);
+        pairingScreen.setVisibility(View.GONE);
+        sidebarPanel.setVisibility(View.GONE);
+        publicLoadingScreen.setVisibility(View.VISIBLE);
+        tvLoadingPercent.setText("0%");
+        pbLoading.setProgress(0);
+        tvLoadingStep.setText("Starting registration...");
+        tvLoadingCount.setText("0 channels registered • Please wait until 100%");
+
+        executor.execute(() -> {
+            List<Channel> merged = new ArrayList<>();
+            Set<String> seenUrls = new HashSet<>();
+            List<String> loadedGroups = new ArrayList<>();
+            loadedGroups.add("All");
+
+            int totalPacks = PUBLIC_PACK_IDS.length;
+            for (int i = 0; i < totalPacks; i++) {
+                final int stepIdx = i;
+                final String packId = PUBLIC_PACK_IDS[i];
+                final String packLabel = PUBLIC_PACK_LABELS[i];
+
+                mainHandler.post(() -> tvLoadingStep.setText(
+                        "Registering " + packLabel + " (" + (stepIdx + 1) + "/" + totalPacks + ")..."
+                ));
+
+                try {
+                    ApiClient.PlaylistResult result = ApiClient.fetchPublicPack(packId);
+                    boolean addedAny = false;
+                    for (int c = 0; c < result.channels.size(); c++) {
+                        Channel ch = result.channels.get(c);
+                        if (ch.url.isEmpty() || seenUrls.contains(ch.url)) continue;
+                        seenUrls.add(ch.url);
+                        merged.add(new Channel(ch.name, ch.url, ch.backupUrls, packLabel, ch.userAgent, ch.referer));
+                        addedAny = true;
+                    }
+                    if (addedAny) loadedGroups.add(packLabel);
+                } catch (Exception ignored) {
+                    // Continue registering remaining packs
+                }
+
+                final int pct = Math.round(((i + 1) * 100f) / totalPacks);
+                final int countNow = merged.size();
                 mainHandler.post(() -> {
-                    tvPairingStatus.setText("Offline or server unreachable. Press Reload (0).");
-                    startPolling();
+                    tvLoadingPercent.setText(pct + "%");
+                    pbLoading.setProgress(pct);
+                    tvLoadingCount.setText(countNow + " channels registered • Please wait until 100%");
                 });
             }
+
+            mainHandler.post(() -> {
+                tvLoadingPercent.setText("100%");
+                pbLoading.setProgress(100);
+                tvLoadingStep.setText("Registration complete (100%)");
+            });
+
+            try {
+                Thread.sleep(350);
+            } catch (InterruptedException ignored) {
+            }
+
+            mainHandler.post(() -> {
+                publicRegistrationBusy = false;
+                startupCompleted = true;
+                publicLoadingScreen.setVisibility(View.GONE);
+                allChannels = merged;
+                groups = loadedGroups;
+                currentGroupIdx = 0;
+                applyGroupFilter();
+                if (!filteredChannels.isEmpty()) {
+                    sidebarPanel.setVisibility(View.VISIBLE);
+                    playChannel(0);
+                    rvChannels.requestFocus();
+                } else {
+                    pairingScreen.setVisibility(View.VISIBLE);
+                    tvPairingStatus.setText("Could not load public channels.");
+                }
+                startPolling();
+            });
         });
     }
 
@@ -473,36 +602,6 @@ public final class MainActivity extends AppCompatActivity {
                     mainHandler.post(() ->
                             tvPairingStatus.setText("Waiting for playlist on /mylist..."));
                 }
-            }
-        });
-    }
-
-    private void loadPublicDemo() {
-        String packId = PUBLIC_PACK_IDS[currentPublicPackIdx];
-        String packLabel = PUBLIC_PACK_LABELS[currentPublicPackIdx];
-        currentPublicPackIdx = (currentPublicPackIdx + 1) % PUBLIC_PACK_IDS.length;
-        tvPairingStatus.setText("Loading Public TV: " + packLabel + "...");
-        executor.execute(() -> {
-            try {
-                ApiClient.PlaylistResult result = ApiClient.fetchPublicPack(packId);
-                mainHandler.post(() -> {
-                    startPolling();
-                    allChannels = result.channels;
-                    groups = result.groups;
-                    currentGroupIdx = 0;
-                    applyGroupFilter();
-                    if (!filteredChannels.isEmpty()) {
-                        pairingScreen.setVisibility(View.GONE);
-                        sidebarPanel.setVisibility(View.VISIBLE);
-                        playChannel(0);
-                        rvChannels.requestFocus();
-                    } else {
-                        tvPairingStatus.setText("No channels in " + packLabel);
-                    }
-                });
-            } catch (Exception e) {
-                mainHandler.post(() ->
-                        tvPairingStatus.setText("Public TV error: " + e.getMessage()));
             }
         });
     }
@@ -571,7 +670,7 @@ public final class MainActivity extends AppCompatActivity {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
-                .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.4" : ch.userAgent);
+                .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.7" : ch.userAgent);
 
         if (!ch.referer.isEmpty()) {
             Map<String, String> headers = new HashMap<>();
@@ -604,6 +703,15 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // Strictly block leaving or skipping while 0% -> 100% registration is running!
+        if (publicRegistrationBusy || publicLoadingScreen.getVisibility() == View.VISIBLE) {
+            return true;
+        }
+
+        if (!startupCompleted || startupPromptScreen.getVisibility() == View.VISIBLE) {
+            return super.onKeyDown(keyCode, event);
+        }
+
         if (settingsOverlay.getVisibility() == View.VISIBLE) {
             if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU) {
                 closeSettings();
