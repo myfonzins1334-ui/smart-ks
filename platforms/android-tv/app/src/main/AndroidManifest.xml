@@ -16,7 +16,7 @@
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="Smart KS"
-        android:largeHeap="false"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.SmartKS"
         android:usesCleartextTraffic="true">

@@ -34,7 +34,15 @@ function MyListForm() {
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
+    let text = await file.text();
+    if (text.length > 850_000) {
+      // Compact non-essential metadata comments so large M3U files stay inside cloud DB limits
+      text = text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith("#EXTVLCOPT:"))
+        .join("\n");
+    }
     setM3uText(text);
     setSourceType("m3u_text");
   }
@@ -71,6 +79,14 @@ function MyListForm() {
       return;
     }
 
+    if (sourceType === "m3u_text" && m3uText.length > 900_000) {
+      setStatus({
+        type: "error",
+        text: "Uploaded M3U file exceeds 900 KB limit for MAC sync. Send the M3U URL or Xtream Codes instead (supports 25,000+ channels!).",
+      });
+      return;
+    }
+
     setLoading(true);
     try {
       const res = await fetch("/api/playlist", {
@@ -91,15 +107,30 @@ function MyListForm() {
           pin: pin.trim() || undefined,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { error?: string; macAddress?: string; pairingCode?: string; playlistsCount?: number } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
-        setStatus({ type: "error", text: data.error || "Failed to send playlist." });
+        setStatus({
+          type: "error",
+          text:
+            data.error ||
+            (res.status === 413
+              ? "Playlist payload too large. Use M3U URL or Xtream Codes instead."
+              : `Failed to send playlist (HTTP ${res.status}).`),
+        });
       } else {
         setStatus({
           type: "success",
-          text: `Playlist sent to ${data.macAddress}. Press 0 on your remote or reopen Smart KS to reload.`,
+          text: `Playlist sent to ${data.macAddress}. The target device loads it automatically within ~5 seconds (or press 0 to reload).`,
         });
-        setDeviceInfo(`Active · ${data.playlistsCount} playlist saved (${data.macAddress})`);
+        setDeviceInfo(
+          `Active · ${data.playlistsCount} playlist saved (${data.macAddress}${data.pairingCode ? ` · Code ${data.pairingCode}` : ""})`
+        );
       }
     } catch {
       setStatus({ type: "error", text: "Network error while sending playlist." });

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
+import { deriveXtreamHlsFallback } from "@/lib/m3u";
 import { AlertCircle, Maximize2, SkipForward, Volume2, VolumeX } from "lucide-react";
 
 export type QualityMode = "efficient" | "saver" | "max";
@@ -161,16 +162,17 @@ function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeo
     startLevel: mode === "saver" ? 0 : -1,
     capLevelToPlayerSize: mode === "saver",
     abrEwmaDefaultEstimate:
-      mode === "saver" ? 1_200_000 : mode === "max" ? 25_000_000 : 8_000_000,
+      mode === "saver" ? 1_200_000 : mode === "max" ? 12_000_000 : 8_000_000,
     abrBandWidthFactor: 0.85,
     abrBandWidthUpFactor: 0.72,
-    maxBufferLength: 24,
-    maxMaxBufferLength: 48,
+    maxBufferLength: 20,
+    maxMaxBufferLength: 40,
     maxBufferSize: 100 * 1000 * 1000, // 100 MB buffer handles 4K / 60fps streams without truncation
-    backBufferLength: 12,
+    backBufferLength: 10,
     liveSyncDurationCount: 3, // Broadcast-stable live cushion
     liveMaxLatencyDurationCount: 8,
     maxLiveSyncPlaybackRate: 1.02, // Clean 60Hz VSync lock without micro-judder
+    highBufferWatchdogPeriod: 2,
     maxBufferHole: 1.2, // Steps cleanly over IPTV PTS timestamp gaps
     maxStarvationDelay: 4,
     maxLoadingDelay: 4,
@@ -293,7 +295,10 @@ export function VideoPlayer({
   const [muted, setMuted] = useState(false);
 
   const candidates = useMemo(() => {
-    const backups = backupUrls ?? [];
+    const derivedHls = deriveXtreamHlsFallback(url);
+    const rawBackups = backupUrls ?? [];
+    const backups =
+      derivedHls && !rawBackups.includes(derivedHls) ? [...rawBackups, derivedHls] : rawBackups;
     if (streamFormat === "auto" && looksLikeRawMpegTs(url)) {
       // On Chromium/Electron/Smart TV, HLS (.m3u8) has per-segment retry & PTS hole recovery,
       // making Xtream live TV dramatically more stable than unbroken raw .ts TCP streams.
@@ -323,6 +328,15 @@ export function VideoPlayer({
     let stallInterval: ReturnType<typeof setInterval> | null = null;
     let fpsTimer: ReturnType<typeof setTimeout> | null = null;
     let lastHttpErrorCode = 0;
+    const lockedHosts = new Set<string>();
+
+    const getHostKey = (raw: string): string => {
+      try {
+        return new URL(raw).host.toLowerCase();
+      } catch {
+        return raw;
+      }
+    };
 
     window.smartKsDesktop?.setPlaybackActive?.(true);
 
@@ -433,6 +447,10 @@ export function VideoPlayer({
           });
           scheduleFpsProbe();
         });
+        player.on(mpegts.Events.LOADING_COMPLETE, () => {
+          // Live HTTP .ts streams should never end (e.g. cloud proxy 300s limit); reconnect fast instead of waiting 9s!
+          failOnce();
+        });
         player.on(mpegts.Events.ERROR, (errType: unknown, errDetail: unknown, errInfo: unknown) => {
           const infoObj = (errInfo && typeof errInfo === "object" ? errInfo : {}) as {
             code?: number;
@@ -480,8 +498,12 @@ export function VideoPlayer({
       }
     };
 
-    const tryCandidate = (idx: number, attempt = 0) => {
+    const tryCandidate = (startIdx: number, attempt = 0) => {
       if (cancelled) return;
+      let idx = startIdx;
+      while (idx < candidates.length && lockedHosts.has(getHostKey(candidates[idx]))) {
+        idx += 1;
+      }
       if (idx >= candidates.length) {
         const isHttpTarget = url.toLowerCase().startsWith("http://");
         const isWebBrowser = typeof window !== "undefined" && !window.smartKsDesktop;
@@ -528,6 +550,9 @@ export function VideoPlayer({
       const handleStreamDrop = () => {
         if (cancelled) return;
         const isHardReject = [401, 403, 404, 458, 459].includes(lastHttpErrorCode);
+        if ([401, 403, 458, 459].includes(lastHttpErrorCode)) {
+          lockedHosts.add(getHostKey(rawTarget));
+        }
         const maxRetries = isHardReject ? 0 : 2;
         if (attempt < maxRetries) {
           const nextAttempt = attempt + 1;

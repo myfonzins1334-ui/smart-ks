@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { buildXtreamM3UUrl, parseM3UText } from "@/lib/m3u";
 import { PlaylistSourceType } from "@/lib/types";
 
+export const maxDuration = 60;
+
 interface ParseRequestBody {
   sourceType: PlaylistSourceType;
   m3uUrl?: string;
@@ -35,14 +37,22 @@ async function fetchPlaylistWithFallback(targetUrl: string): Promise<string> {
       if (res.ok) {
         return await res.text();
       }
+      if (res.status === 458 || res.status === 459) {
+        lastStatus = res.status;
+        // Single gentle retry once (never loop multiple User-Agents on 458/459 IP locks)
+        await new Promise((r) => setTimeout(r, 700));
+        const retryRes = await fetch(targetUrl, {
+          redirect: "follow",
+          headers: { "User-Agent": ua, Accept: "*/*" },
+        });
+        if (retryRes.ok) {
+          return await retryRes.text();
+        }
+        lastStatus = retryRes.status;
+        break;
+      }
       lastStatus = res.status;
-      if (
-        res.status !== 403 &&
-        res.status !== 406 &&
-        res.status !== 451 &&
-        res.status !== 458 &&
-        res.status !== 459
-      ) {
+      if (res.status !== 403 && res.status !== 406 && res.status !== 451) {
         break;
       }
     } finally {
@@ -93,8 +103,12 @@ export async function POST(req: NextRequest) {
           if (plusText.includes("#EXTM3U") || plusText.includes("#EXTINF")) {
             rawM3U = plusText;
           }
-        } catch {
-          // Fall back silently to original URL
+        } catch (upErr) {
+          const msg = upErr instanceof Error ? upErr.message : "";
+          if (/\bHTTP\s+(401|403|458|459)\b/.test(msg)) {
+            throw upErr;
+          }
+          // Fall back to original URL only on non-auth/lock errors
         }
       }
       if (!rawM3U) {
@@ -107,7 +121,19 @@ export async function POST(req: NextRequest) {
     }
 
     const limit = Math.min(Math.max(body.maxChannels ?? 25000, 100), 50000);
-    const parsed = parseM3UText(rawM3U, limit);
+    // Omit derived backups from server JSON; client derives Xtream mirrors cleanly (prevents >4.5MB 413 on Vercel!)
+    const parsed = parseM3UText(rawM3U, limit, false);
+    if (JSON.stringify(parsed).length > 3_900_000) {
+      for (const ch of parsed.channels) {
+        delete ch.logo;
+        delete ch.tvgId;
+        delete ch.channelNumber;
+      }
+      while (parsed.channels.length > 500 && JSON.stringify(parsed).length > 4_000_000) {
+        parsed.channels.length = Math.floor(parsed.channels.length * 0.8);
+      }
+      parsed.stats.total = parsed.channels.length;
+    }
     return NextResponse.json(parsed);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Failed to parse M3U / M3U Plus playlist.";

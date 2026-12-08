@@ -39,7 +39,7 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.3";
+const WEB_VERSION = "2.0.4";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {
@@ -133,11 +133,15 @@ export default function TVPlayerPage() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [origin, setOrigin] = useState("https://smart-ks.vercel.app");
   const lastPlaylistStampRef = useRef<string>("");
+  const initialPlaylistStampRef = useRef<string>("");
+  const failedPlaylistStampRef = useRef<string>("");
+  const failedPlaylistCooldownUntilRef = useRef<number>(0);
 
-  const loadPlaylist = useCallback(async (pl: PlaylistConfig) => {
+  const loadPlaylist = useCallback(async (pl: PlaylistConfig): Promise<boolean> => {
     setLoadingChannels(true);
     setLoadError(null);
     setSourceMode("private");
+    sourceModeRef.current = "private";
     try {
       // 1. Direct Home-IP fetch & local parse on Desktop (macOS / Windows) or inline M3U text:
       // Keeps M3U download + live stream 100% on the user's single home IP (zero cloud IP mismatch!)
@@ -163,7 +167,7 @@ export default function TVPlayerPage() {
                   ? `Provider blocked/rejected connection (${errMsg}). Single-connection lines require closing the stream on other apps or IPs first.`
                   : `Provider rejected playlist (${errMsg}). Check credentials or expiration.`
               );
-              return;
+              return false;
             }
             // Fall back to cloud /api/m3u only on generic local transport errors
           }
@@ -179,7 +183,7 @@ export default function TVPlayerPage() {
         setPage(0);
         setShowMacOverlay(false);
         setSelectedChannel(parsedLocally.channels[0]);
-        return;
+        return true;
       }
 
       // 2. Web / Smart TV (or Desktop fallback) via /api/m3u
@@ -195,23 +199,39 @@ export default function TVPlayerPage() {
           xtreamPass: pl.xtreamPass,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setLoadError(data.error || "Failed to load playlist.");
-      } else {
-        setChannels(data.channels || []);
-        setGroups(["All", ...(data.groups || [])]);
-        setPlaylistFormat(data.format || "m3u");
-        setSelectedGroup("All");
-        setActiveKind("all");
-        setPage(0);
-        setShowMacOverlay(false);
-        if (data.channels?.length > 0) {
-          setSelectedChannel(data.channels[0]);
-        }
+      const rawText = await res.text();
+      let data: {
+        error?: string;
+        channels?: Channel[];
+        groups?: string[];
+        format?: string;
+      } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = {};
       }
+      if (!res.ok) {
+        setLoadError(data.error || `Failed to load playlist (HTTP ${res.status}).`);
+        return false;
+      }
+      const nextChannels = data.channels || [];
+      setChannels(nextChannels);
+      setGroups(["All", ...(data.groups || [])]);
+      setPlaylistFormat(data.format || "m3u");
+      setSelectedGroup("All");
+      setActiveKind("all");
+      setPage(0);
+      setShowMacOverlay(false);
+      if (nextChannels.length > 0) {
+        setSelectedChannel(nextChannels[0]);
+        return true;
+      }
+      setLoadError("Playlist loaded 0 playable channels.");
+      return false;
     } catch {
       setLoadError("Network error loading playlist.");
+      return false;
     } finally {
       setLoadingChannels(false);
     }
@@ -354,17 +374,45 @@ export default function TVPlayerPage() {
         const incoming: PlaylistConfig[] = Array.isArray(data.playlists) ? data.playlists : [];
         if (incoming.length > 0) {
           const stamp = `${incoming[0].id}:${incoming[0].updatedAt}`;
+          if (!force && startupPhaseRef.current === "loading_public") {
+            return;
+          }
+          if (
+            !force &&
+            sourceModeRef.current === "public" &&
+            initialPlaylistStampRef.current &&
+            stamp === initialPlaylistStampRef.current
+          ) {
+            return;
+          }
+          if (
+            !force &&
+            stamp === failedPlaylistStampRef.current &&
+            Date.now() < failedPlaylistCooldownUntilRef.current
+          ) {
+            return;
+          }
           if (force || stamp !== lastPlaylistStampRef.current) {
-            lastPlaylistStampRef.current = stamp;
-            sourceModeRef.current = "private";
             setPlaylists(incoming);
-            setShowMacOverlay(false);
-            void loadPlaylist(incoming[0]);
+            const ok = await loadPlaylist(incoming[0]);
+            if (ok) {
+              lastPlaylistStampRef.current = stamp;
+              failedPlaylistStampRef.current = "";
+              failedPlaylistCooldownUntilRef.current = 0;
+              startupPhaseRef.current = "ready";
+              sourceModeRef.current = "private";
+              setStartupPhase("ready");
+              setShowMacOverlay(false);
+            } else {
+              failedPlaylistStampRef.current = stamp;
+              failedPlaylistCooldownUntilRef.current = Date.now() + 45_000;
+            }
           }
         } else if (lastPlaylistStampRef.current !== "") {
           lastPlaylistStampRef.current = "";
+          initialPlaylistStampRef.current = "";
           setPlaylists([]);
-          if (sourceMode === "private") {
+          if (sourceModeRef.current === "private") {
             setChannels([]);
             setSelectedChannel(null);
           }
@@ -373,7 +421,7 @@ export default function TVPlayerPage() {
         // ignore
       }
     },
-    [loadPlaylist, sourceMode]
+    [loadPlaylist]
   );
 
   const enterPrivateMode = useCallback(() => {
@@ -382,9 +430,11 @@ export default function TVPlayerPage() {
     setStartupPhase("ready");
     setSourceMode("private");
     if (playlists.length > 0) {
-      lastPlaylistStampRef.current = `${playlists[0].id}:${playlists[0].updatedAt}`;
+      const stamp = `${playlists[0].id}:${playlists[0].updatedAt}`;
       setShowMacOverlay(false);
-      void loadPlaylist(playlists[0]);
+      void loadPlaylist(playlists[0]).then((ok) => {
+        if (ok) lastPlaylistStampRef.current = stamp;
+      });
     } else {
       setChannels([]);
       setSelectedChannel(null);
@@ -458,12 +508,11 @@ export default function TVPlayerPage() {
           setPlaylists(loadedPlaylists);
           if (loadedPlaylists.length > 0) {
             const stamp = `${loadedPlaylists[0].id}:${loadedPlaylists[0].updatedAt}`;
+            initialPlaylistStampRef.current = stamp;
             if (startupPhaseRef.current === "ready" && sourceModeRef.current === "private") {
-              lastPlaylistStampRef.current = stamp;
-              setShowMacOverlay(false);
-              void loadPlaylist(loadedPlaylists[0]);
-            } else if (sourceModeRef.current === "public") {
-              lastPlaylistStampRef.current = stamp;
+              void loadPlaylist(loadedPlaylists[0]).then((ok) => {
+                if (ok) lastPlaylistStampRef.current = stamp;
+              });
             }
           }
         }
@@ -471,28 +520,29 @@ export default function TVPlayerPage() {
       .catch(() => {});
   }, [loadPlaylist]);
 
-  // 5000+ viewer scale-safe MAC sync (only active after user finishes startup prompt)
+  // Real-time MAC sync across all states (Prompt, Public, and Private) — never stops after 5 min!
   useEffect(() => {
-    if (startupPhase !== "ready" || !macAddress) return;
-    if (playlists.length === 0 && channels.length === 0) {
-      let ticks = 0;
-      const interval = setInterval(() => {
-        ticks += 1;
-        if (ticks > 50) {
-          clearInterval(interval);
-          return;
-        }
-        void refreshFromServer(macAddress, false);
-      }, 6000);
-      return () => clearInterval(interval);
-    }
-
-    const jitterMs = Math.floor(Math.random() * 180_000);
+    if (!macAddress) return;
+    const pollMs = playlists.length === 0 ? 5000 : 30000;
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void refreshFromServer(macAddress, false);
-    }, 15 * 60 * 1000 + jitterMs);
-    return () => clearInterval(interval);
-  }, [startupPhase, macAddress, playlists.length, channels.length, refreshFromServer]);
+    }, pollMs);
+
+    const onFocusOrVisible = () => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        void refreshFromServer(macAddress, false);
+      }
+    };
+    window.addEventListener("focus", onFocusOrVisible);
+    document.addEventListener("visibilitychange", onFocusOrVisible);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocusOrVisible);
+      document.removeEventListener("visibilitychange", onFocusOrVisible);
+    };
+  }, [macAddress, playlists.length, refreshFromServer]);
 
   // Universal live Update Notification checker (Desktop, Web, Samsung Tizen, LG webOS)
   useEffect(() => {

@@ -65,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20003;
-    private static final String CURRENT_VERSION_NAME = "2.0.3";
+    private static final int CURRENT_VERSION_CODE = 20004;
+    private static final String CURRENT_VERSION_NAME = "2.0.4";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -120,6 +120,9 @@ public final class MainActivity extends AppCompatActivity {
 
     private String deviceMac;
     private String lastPlaylistStamp = "";
+    private String initialPlaylistStamp = "";
+    private String failedPollStamp = "";
+    private long failedPollCooldownUntil = 0L;
     private boolean autoUpdateEnabled = true;
     private int qualityMode = 2; // 0 = Smart Auto (12 Mbps), 1 = Data Saver 720p, 2 = Ultra Max (4K / 60fps)
     private int streamFormatMode = 0; // 0 = Auto (Smart), 1 = Force HLS (.m3u8), 2 = Force MPEG-TS (.ts)
@@ -175,19 +178,9 @@ public final class MainActivity extends AppCompatActivity {
         @Override
         public void run() {
             if (!pollingActive) return;
-            if (allChannels.isEmpty()) {
-                unpairedPollCount++;
-                if (unpairedPollCount > 50) {
-                    pollingActive = false;
-                    return;
-                }
-                checkServerPlaylist(false);
-                mainHandler.postDelayed(this, 6000);
-            } else {
-                // Scale-safe for 5000+ concurrent TVs: check every 15 min while watching (press 0 anytime)
-                checkServerPlaylist(false);
-                mainHandler.postDelayed(this, 15 * 60 * 1000L);
-            }
+            checkServerPlaylist(false);
+            long nextDelay = (cachedPrivatePlaylist == null) ? 6000L : 25000L;
+            mainHandler.postDelayed(this, nextDelay);
         }
     };
 
@@ -346,6 +339,7 @@ public final class MainActivity extends AppCompatActivity {
 
         initPlayer();
         registerAndSync();
+        startPolling();
 
         // Automatic periodic update notifications (4s after launch + every 15 min when enabled)
         mainHandler.postDelayed(updateCheckRunnable, 4000);
@@ -712,9 +706,10 @@ public final class MainActivity extends AppCompatActivity {
                 if (playlists != null && playlists.length() > 0) {
                     JSONObject first = playlists.getJSONObject(0);
                     cachedPrivatePlaylist = first;
+                    initialPlaylistStamp = first.optString("id", "") + ":" + first.optString("updatedAt", "");
                     if (publicRegistrationBusy || (startupCompleted && !allChannels.isEmpty())) {
                         // Do not hijack Public TV session with a pre-existing playlist
-                        lastPlaylistStamp = first.optString("id", "") + ":" + first.optString("updatedAt", "");
+                        lastPlaylistStamp = initialPlaylistStamp;
                     }
                 }
             } catch (Exception ignored) {
@@ -730,8 +725,8 @@ public final class MainActivity extends AppCompatActivity {
         if (cachedPrivatePlaylist != null) {
             pairingScreen.setVisibility(View.VISIBLE);
             JSONObject pl = cachedPrivatePlaylist;
-            lastPlaylistStamp = pl.optString("id", "") + ":" + pl.optString("updatedAt", "");
-            executor.execute(() -> loadPlaylistObject(pl));
+            String stamp = pl.optString("id", "") + ":" + pl.optString("updatedAt", "");
+            executor.execute(() -> loadPlaylistObject(pl, stamp));
         } else {
             pairingScreen.setVisibility(View.VISIBLE);
             tvPairingStatus.setText("Checking server for your M3U playlist...");
@@ -859,6 +854,7 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void checkServerPlaylist(boolean verbose) {
+        if (!verbose && publicRegistrationBusy) return;
         if (verbose) {
             tvPairingStatus.setText("Checking server for playlist...");
         }
@@ -869,9 +865,15 @@ public final class MainActivity extends AppCompatActivity {
                 if (playlists != null && playlists.length() > 0) {
                     JSONObject first = playlists.getJSONObject(0);
                     String stamp = first.optString("id", "") + ":" + first.optString("updatedAt", "");
+                    if (!verbose && startupCompleted && cachedPrivatePlaylist == null && !allChannels.isEmpty()
+                            && !initialPlaylistStamp.isEmpty() && stamp.equals(initialPlaylistStamp)) {
+                        return;
+                    }
+                    if (!verbose && stamp.equals(failedPollStamp) && System.currentTimeMillis() < failedPollCooldownUntil) {
+                        return;
+                    }
                     if (verbose || !stamp.equals(lastPlaylistStamp)) {
-                        lastPlaylistStamp = stamp;
-                        loadPlaylistObject(first);
+                        loadPlaylistObject(first, stamp);
                     }
                 } else if (verbose) {
                     mainHandler.post(() ->
@@ -886,26 +888,38 @@ public final class MainActivity extends AppCompatActivity {
         });
     }
 
-    private void loadPlaylistObject(JSONObject plConfig) {
+    private void loadPlaylistObject(JSONObject plConfig, String stamp) {
         mainHandler.post(() -> tvPairingStatus.setText("Parsing M3U / M3U Plus playlist..."));
         try {
             ApiClient.PlaylistResult result = ApiClient.fetchParsedPlaylist(plConfig);
+            if (result.channels.isEmpty()) {
+                failedPollStamp = stamp;
+                failedPollCooldownUntil = System.currentTimeMillis() + 45000L;
+                mainHandler.post(() -> tvPairingStatus.setText("Playlist contains 0 playable channels."));
+                return;
+            }
+            lastPlaylistStamp = stamp;
+            failedPollStamp = "";
+            failedPollCooldownUntil = 0L;
+            cachedPrivatePlaylist = plConfig;
             mainHandler.post(() -> {
+                startupCompleted = true;
+                startupPromptScreen.setVisibility(View.GONE);
+                publicLoadingScreen.setVisibility(View.GONE);
+                pairingScreen.setVisibility(View.GONE);
                 startPolling();
                 allChannels = result.channels;
                 groups = result.groups;
                 currentGroupIdx = 0;
                 applyGroupFilter();
-                if (!filteredChannels.isEmpty()) {
-                    pairingScreen.setVisibility(View.GONE);
-                    sidebarPanel.setVisibility(View.VISIBLE);
-                    playChannel(0);
-                    rvChannels.requestFocus();
-                } else {
-                    tvPairingStatus.setText("Playlist contains 0 playable channels.");
-                }
+                sidebarPanel.setVisibility(View.VISIBLE);
+                playChannel(0);
+                rvChannels.requestFocus();
+                Toast.makeText(this, "Playlist loaded (" + result.channels.size() + " channels)", Toast.LENGTH_SHORT).show();
             });
         } catch (Exception e) {
+            failedPollStamp = stamp;
+            failedPollCooldownUntil = System.currentTimeMillis() + 45000L;
             mainHandler.post(() -> tvPairingStatus.setText("Load error: " + e.getMessage()));
         }
     }
@@ -1110,6 +1124,15 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (deviceMac != null && !deviceMac.isEmpty()) {
+            startPolling();
+            checkServerPlaylist(false);
+        }
     }
 
     @Override

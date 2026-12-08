@@ -14,6 +14,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Lightweight zero-dependency HTTP client for Smart KS cloud APIs & APK Auto-Updater.
@@ -66,8 +67,8 @@ public final class ApiClient {
         String apkUrl = downloads != null ? downloads.optString("android", "") : "";
         String notes = res.optString("notes", "Ultra-low latency streaming & performance improvements.");
         return new VersionInfo(
-                res.optString("version", "2.0.3"),
-                res.optInt("versionCode", 20003),
+                res.optString("version", "2.0.4"),
+                res.optInt("versionCode", 20004),
                 apkUrl,
                 notes
         );
@@ -80,7 +81,7 @@ public final class ApiClient {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(25000);
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.3");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.4");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -249,6 +250,7 @@ public final class ApiClient {
             conn.setReadTimeout(25000);
             conn.setRequestProperty("User-Agent", "IPTVSmartersPro");
             conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Encoding", "gzip");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -261,8 +263,12 @@ public final class ApiClient {
                 conn.disconnect();
                 throw new Exception("Direct M3U HTTP " + code);
             }
+            InputStream rawStream = conn.getInputStream();
+            if ("gzip".equalsIgnoreCase(conn.getContentEncoding())) {
+                rawStream = new GZIPInputStream(rawStream);
+            }
             try (BufferedReader br = new BufferedReader(
-                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8), 32768)) {
+                    new InputStreamReader(rawStream, StandardCharsets.UTF_8), 32768)) {
                 return M3uParser.parse(br, 25000);
             } finally {
                 conn.disconnect();
@@ -317,7 +323,7 @@ public final class ApiClient {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.3");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.4");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

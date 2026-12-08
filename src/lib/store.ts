@@ -162,7 +162,7 @@ function persistLocal(): void {
   }
 }
 
-async function persistDevice(record: DeviceRecord): Promise<void> {
+async function persistDevice(record: DeviceRecord): Promise<boolean> {
   const normMac = normalizeMac(record.macAddress);
   devices.set(record.deviceId, record);
   codeIndex.set(record.pairingCode.toUpperCase(), record.deviceId);
@@ -171,11 +171,13 @@ async function persistDevice(record: DeviceRecord): Promise<void> {
 
   if (getRedisConfig()) {
     const serialized = JSON.stringify(record);
-    await Promise.all([
+    const [okMac, okCode] = await Promise.all([
       redisSet(`smartks:mac:${normMac}`, serialized),
       redisSet(`smartks:code:${record.pairingCode.toUpperCase()}`, normMac),
     ]);
+    return okMac && okCode;
   }
+  return true;
 }
 
 export function isPersistentDbConfigured(): boolean {
@@ -293,7 +295,14 @@ export async function savePlaylistForDevice(
 
   device.playlists = [newPlaylist, ...device.playlists.filter((p) => p.name !== playlist.name)];
   device.updatedAt = now;
-  await persistDevice(device);
+  const saved = await persistDevice(device);
+  if (!saved) {
+    return {
+      ok: false,
+      error: "Database rejected playlist (file too large). Please send an M3U URL or Xtream Codes instead of uploading a huge file.",
+      status: 413,
+    };
+  }
 
   return { ok: true, device };
 }

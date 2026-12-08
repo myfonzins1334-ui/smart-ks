@@ -7,7 +7,7 @@ function isSeparatorTitle(name: string): boolean {
   return /^[\s=\-*#•·_+~<>|]{3,}.*[\s=\-*#•·_+~<>|]{3,}$/.test(t);
 }
 
-function deriveXtreamHlsFallback(rawUrl: string): string | null {
+export function deriveXtreamHlsFallback(rawUrl: string): string | null {
   try {
     const u = new URL(rawUrl);
     // Pattern 1: http://host:port/user/pass/12345  or  .../user/pass/12345.ts
@@ -99,7 +99,11 @@ function splitPipeHeaders(rawUrl: string): {
  * extra URLs are attached as backupUrls[] (prioritizing HTTPS streams first)
  * so players can automatically fail over if a stream goes offline.
  */
-export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlaylistResponse {
+export function parseM3UText(
+  rawText: string,
+  maxChannels = 25000,
+  includeDerivedBackups = true
+): ParsedPlaylistResponse {
   const lines = rawText.split(/\r?\n/);
   const channels: Channel[] = [];
   const channelByKey = new Map<string, Channel>();
@@ -231,7 +235,8 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
         continue;
       }
 
-      const hlsFallback = kind === "live" ? deriveXtreamHlsFallback(parsedUrl.url) : null;
+      const hlsFallback =
+        includeDerivedBackups && kind === "live" ? deriveXtreamHlsFallback(parsedUrl.url) : null;
       const item: Channel = {
         id: `ch-${channels.length + 1}`,
         name: displayName,
