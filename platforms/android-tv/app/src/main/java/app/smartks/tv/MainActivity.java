@@ -131,7 +131,7 @@ public final class MainActivity extends AppCompatActivity {
         if (tvChannelNumberOsd != null) tvChannelNumberOsd.setVisibility(View.GONE);
         try {
             int chNum = Integer.parseInt(numStr);
-            if (chNum >= 1 && chNum <= filteredChannels.size()) {
+            if (chNum >= 1 && chNum <= this.filteredChannels.size()) {
                 playChannel(chNum - 1);
             } else {
                 Toast.makeText(this, "Channel #" + chNum + " not found", Toast.LENGTH_SHORT).show();
