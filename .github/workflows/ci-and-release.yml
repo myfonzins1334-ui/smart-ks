@@ -117,7 +117,8 @@ jobs:
           if [ -n "$CSC_LINK" ]; then
             npm run dist:mac -- -c.mac.hardenedRuntime=true
           else
-            CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist:mac
+            unset CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID
+            CSC_IDENTITY_AUTO_DISCOVERY=false npm run dist:mac -- -c.mac.identity=null
           fi
       - name: Upload macOS DMGs to Release
         if: startsWith(github.ref, 'refs/tags/v')
