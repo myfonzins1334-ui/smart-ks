@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, Menu, ipcMain, dialog } = require("electron");
+const { app, BrowserWindow, shell, Menu, ipcMain, dialog, Notification } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
@@ -8,9 +8,14 @@ const BASE_URL = "https://smart-ks.vercel.app";
 const APP_URL = `${BASE_URL}/tv?mode=app`;
 const VERSION_API = `${BASE_URL}/api/version`;
 
+// Persistent keep-alive pools eliminate TCP/TLS handshakes on every HLS segment (ultra-low latency)
+const httpAgent = new http.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 64 });
+const httpsAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 64 });
+
 let mainWindow = null;
 let localProxyBaseUrl = "";
 let localProxyServer = null;
+let lastNotifiedVersion = "";
 
 function getSettingsPath() {
   return path.join(app.getPath("userData"), "smartks-settings.json");
@@ -80,16 +85,18 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
   }
 
   const client = parsed.protocol === "https:" ? https : http;
+  const agent = parsed.protocol === "https:" ? httpsAgent : httpAgent;
   const headers = {
     "User-Agent": ua || "VLC/3.0.20 LibVLC/3.0.20",
     Accept: "*/*",
+    Connection: "keep-alive",
   };
   if (ref) headers["Referer"] = ref;
   if (req.headers.range) headers["Range"] = req.headers.range;
 
   const upstreamReq = client.get(
     targetUrl,
-    { headers, timeout: 20000 },
+    { headers, agent, timeout: 10000 },
     (upstreamRes) => {
       const status = upstreamRes.statusCode || 200;
       if (status >= 300 && status < 400 && upstreamRes.headers.location) {
@@ -196,6 +203,10 @@ function startLocalStreamProxy() {
       proxyStreamRequest(target, req, res, ua, ref, 0);
     });
 
+    localProxyServer.on("connection", (socket) => {
+      socket.setNoDelay(true);
+    });
+
     localProxyServer.listen(0, "127.0.0.1", () => {
       const addr = localProxyServer.address();
       localProxyBaseUrl = `http://127.0.0.1:${addr.port}`;
@@ -235,17 +246,33 @@ function fetchJson(url) {
   });
 }
 
-function downloadFile(url, destPath) {
+function downloadFile(url, destPath, onProgress) {
   return new Promise((resolve, reject) => {
     https
       .get(url, { headers: { "User-Agent": `SmartKS-Desktop/${app.getVersion()}` } }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return resolve(downloadFile(res.headers.location, destPath));
+          return resolve(downloadFile(res.headers.location, destPath, onProgress));
         }
         if (res.statusCode !== 200) return reject(new Error(`Download HTTP ${res.statusCode}`));
+        const totalBytes = parseInt(res.headers["content-length"] || "0", 10) || 0;
+        let receivedBytes = 0;
+        let lastPct = -1;
+        res.on("data", (chunk) => {
+          receivedBytes += chunk.length;
+          if (typeof onProgress === "function" && totalBytes > 0) {
+            const pct = Math.min(100, Math.round((receivedBytes / totalBytes) * 100));
+            if (pct !== lastPct) {
+              lastPct = pct;
+              onProgress(pct);
+            }
+          }
+        });
         const file = fs.createWriteStream(destPath);
         res.pipe(file);
-        file.on("finish", () => file.close(() => resolve(destPath)));
+        file.on("finish", () => {
+          if (typeof onProgress === "function") onProgress(100);
+          file.close(() => resolve(destPath));
+        });
         file.on("error", (err) => {
           fs.unlink(destPath, () => {});
           reject(err);
@@ -259,6 +286,7 @@ async function checkForUpdateInfo() {
   const currentVersion = app.getVersion();
   const data = await fetchJson(VERSION_API);
   const latestVersion = data.version || currentVersion;
+  const notes = data.notes || "Performance improvements, ultra-low latency streaming & bug fixes.";
   const downloads = data.downloads || {};
 
   let downloadUrl = null;
@@ -275,6 +303,7 @@ async function checkForUpdateInfo() {
     hasUpdate: compareSemver(latestVersion, currentVersion) > 0 && Boolean(downloadUrl),
     currentVersion,
     latestVersion,
+    notes,
     downloadUrl,
   };
 }
@@ -282,7 +311,11 @@ async function checkForUpdateInfo() {
 async function downloadAndLaunchUpdate(downloadUrl) {
   const filename = path.basename(new URL(downloadUrl).pathname) || "Smart-KS-Update";
   const destPath = path.join(app.getPath("downloads"), filename);
-  await downloadFile(downloadUrl, destPath);
+  await downloadFile(downloadUrl, destPath, (percent) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("smartks:update-progress", { percent });
+    }
+  });
   await shell.openPath(destPath);
   return true;
 }
@@ -304,23 +337,26 @@ async function runAutoUpdateCheck(interactive) {
       return;
     }
 
-    if (!interactive && settings.autoUpdate) {
-      await downloadAndLaunchUpdate(info.downloadUrl);
-      return;
+    // Send live in-app Update Now / Update Later notification to renderer
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("smartks:update-available", info);
     }
 
-    if (mainWindow) {
-      const choice = await dialog.showMessageBox(mainWindow, {
-        type: "info",
-        buttons: ["Install Update", "Later"],
-        defaultId: 0,
-        title: "Update Available",
-        message: `Smart KS v${info.latestVersion} is available (installed: v${info.currentVersion}).`,
-        detail: "Download and open the updated installer now? You can disable Auto-Update anytime in Settings.",
+    // Also push a native OS notification once per new version (useful if minimized)
+    if ((interactive || lastNotifiedVersion !== info.latestVersion) && Notification.isSupported()) {
+      lastNotifiedVersion = info.latestVersion;
+      const notif = new Notification({
+        title: `Smart KS v${info.latestVersion} Available`,
+        body: "Open Smart KS to Update Now or choose Update Later.",
       });
-      if (choice.response === 0) {
-        await downloadAndLaunchUpdate(info.downloadUrl);
-      }
+      notif.on("click", () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.show();
+          mainWindow.focus();
+          mainWindow.webContents.send("smartks:update-available", info);
+        }
+      });
+      notif.show();
     }
   } catch {
     if (interactive && mainWindow) {
@@ -468,8 +504,8 @@ app.whenReady().then(async () => {
   await startLocalStreamProxy();
   createWindow();
 
-  setTimeout(() => runAutoUpdateCheck(false), 6000);
-  setInterval(() => runAutoUpdateCheck(false), 6 * 60 * 60 * 1000);
+  setTimeout(() => runAutoUpdateCheck(false), 4000);
+  setInterval(() => runAutoUpdateCheck(false), 15 * 60 * 1000);
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {

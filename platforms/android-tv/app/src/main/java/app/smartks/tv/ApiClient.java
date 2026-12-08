@@ -35,12 +35,18 @@ public final class ApiClient {
         public final String version;
         public final int versionCode;
         public final String androidApkUrl;
+        public final String notes;
 
-        public VersionInfo(String version, int versionCode, String androidApkUrl) {
+        public VersionInfo(String version, int versionCode, String androidApkUrl, String notes) {
             this.version = version;
             this.versionCode = versionCode;
             this.androidApkUrl = androidApkUrl;
+            this.notes = notes;
         }
+    }
+
+    public interface DownloadProgressListener {
+        void onProgress(int percent);
     }
 
     public static JSONObject registerDevice(String mac) throws Exception {
@@ -58,21 +64,23 @@ public final class ApiClient {
         JSONObject res = requestJson("GET", BASE_URL + "/api/version", null);
         JSONObject downloads = res.optJSONObject("downloads");
         String apkUrl = downloads != null ? downloads.optString("android", "") : "";
+        String notes = res.optString("notes", "Ultra-low latency streaming & performance improvements.");
         return new VersionInfo(
-                res.optString("version", "1.2.0"),
-                res.optInt("versionCode", 10200),
-                apkUrl
+                res.optString("version", "1.8.0"),
+                res.optInt("versionCode", 10800),
+                apkUrl,
+                notes
         );
     }
 
-    public static File downloadFile(String urlStr, File destFile) throws Exception {
+    public static File downloadFile(String urlStr, File destFile, DownloadProgressListener listener) throws Exception {
         String current = urlStr;
         for (int hops = 0; hops < 5; hops++) {
             HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
             conn.setInstanceFollowRedirects(false);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.2");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(25000);
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.8");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -85,13 +93,32 @@ public final class ApiClient {
                 conn.disconnect();
                 throw new Exception("Download HTTP " + code);
             }
+            String lenHeader = conn.getHeaderField("Content-Length");
+            long totalBytes = -1;
+            if (lenHeader != null) {
+                try {
+                    totalBytes = Long.parseLong(lenHeader.trim());
+                } catch (Exception ignored) {
+                }
+            }
+            long receivedBytes = 0;
+            int lastPct = -1;
             try (InputStream is = conn.getInputStream();
                  FileOutputStream fos = new FileOutputStream(destFile)) {
                 byte[] buf = new byte[16384];
                 int n;
                 while ((n = is.read(buf)) != -1) {
                     fos.write(buf, 0, n);
+                    receivedBytes += n;
+                    if (listener != null && totalBytes > 0) {
+                        int pct = (int) Math.min(100, (receivedBytes * 100L) / totalBytes);
+                        if (pct != lastPct) {
+                            lastPct = pct;
+                            listener.onProgress(pct);
+                        }
+                    }
                 }
+                if (listener != null) listener.onProgress(100);
             } finally {
                 conn.disconnect();
             }
@@ -163,10 +190,10 @@ public final class ApiClient {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         try {
             conn.setRequestMethod(method);
-            conn.setConnectTimeout(12000);
-            conn.setReadTimeout(25000);
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.2");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.8");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

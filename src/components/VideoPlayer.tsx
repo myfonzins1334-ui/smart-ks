@@ -29,6 +29,15 @@ interface MpegtsPlayerLike {
   on: (event: string, listener: (...args: unknown[]) => void) => void;
 }
 
+// Cache mpegts.js dynamic import so zapping between raw .ts / Xtream channels has 0ms import delay
+let mpegtsModPromise: Promise<typeof import("mpegts.js")> | null = null;
+function getMpegtsModule() {
+  if (!mpegtsModPromise) {
+    mpegtsModPromise = import("mpegts.js");
+  }
+  return mpegtsModPromise;
+}
+
 function buildProxiedUrl(
   rawUrl: string,
   userAgent?: string,
@@ -194,7 +203,7 @@ export function VideoPlayer({
 
     const startMpegTs = async (streamUrl: string, onFail: () => void) => {
       try {
-        const mod = await import("mpegts.js");
+        const mod = await getMpegtsModule();
         const mpegts = mod.default;
         if (cancelled || !mpegts.isSupported()) {
           onFail();
@@ -206,8 +215,17 @@ export function VideoPlayer({
           {
             enableWorker: true,
             enableStashBuffer: false,
+            stashInitialSize: 128 * 1024,
             liveBufferLatencyChasing: true,
+            liveBufferLatencyMaxLatency: 1.2,
+            liveBufferLatencyMinRemain: 0.3,
+            liveSync: true,
+            liveSyncTargetLatency: 0.5,
+            liveSyncMaxLatency: 1.5,
+            liveSyncPlaybackRate: 1.12,
             autoCleanupSourceBuffer: true,
+            autoCleanupMaxBackwardDuration: 6,
+            autoCleanupMinBackwardDuration: 3,
           }
         ) as unknown as MpegtsPlayerLike;
         mpegtsPlayer = player;
@@ -240,7 +258,7 @@ export function VideoPlayer({
         if (autoSkipBroken && onNextChannel) {
           skipTimer = setTimeout(() => {
             if (!cancelled) onNextChannel();
-          }, 1800);
+          }, 1000);
         }
         return;
       }
@@ -255,7 +273,7 @@ export function VideoPlayer({
         }));
       }
 
-      // Anti-freeze reconnect: silently retry same mirror once after 1.5s before failing over
+      // Anti-freeze fast reconnect: silently retry same mirror once after 650ms before failing over
       const handleStreamDrop = () => {
         if (cancelled) return;
         if (attempt < 1) {
@@ -265,7 +283,7 @@ export function VideoPlayer({
             error: null,
             notice: "Reconnecting stream...",
           }));
-          retryTimer = setTimeout(() => tryCandidate(idx, attempt + 1), 1500);
+          retryTimer = setTimeout(() => tryCandidate(idx, attempt + 1), 650);
         } else {
           tryCandidate(idx + 1, 0);
         }
@@ -294,8 +312,13 @@ export function VideoPlayer({
             const fallbackHls = new Hls({
               enableWorker: true,
               lowLatencyMode: true,
-              maxBufferLength: 15,
-              maxMaxBufferLength: 30,
+              startFragPrefetch: true,
+              liveSyncDurationCount: 1.5,
+              liveMaxLatencyDurationCount: 3.5,
+              maxLiveSyncPlaybackRate: 1.15,
+              maxBufferLength: 6,
+              maxMaxBufferLength: 14,
+              backBufferLength: 4,
             });
             hls = fallbackHls;
             fallbackHls.loadSource(streamUrl);
@@ -313,24 +336,29 @@ export function VideoPlayer({
         if (Hls.isSupported()) {
           const instance = new Hls({
             enableWorker: true,
-            lowLatencyMode: false, // More stable live buffer = zero interruptions
-            startLevel: 0, // Instant <1s channel zapping, then upgrades smoothly
+            lowLatencyMode: true, // Ultra-low live delay + LL-HLS partial segment support
+            startFragPrefetch: true, // Prefetch first video segment immediately for instant channel zap
+            startLevel: 0, // Instant sub-second first frame, then locks onto max-res efficient bitrate
             capLevelToPlayerSize: qualityMode !== "max",
-            abrEwmaDefaultEstimate: qualityMode === "saver" ? 1_000_000 : 2_200_000,
-            abrBandWidthFactor: 0.78, // Conservative ABR prevents mid-stream buffering
-            abrBandWidthUpFactor: 0.65,
-            maxBufferLength: 18,
-            maxMaxBufferLength: 36,
-            maxBufferSize: 24 * 1000 * 1000,
-            backBufferLength: 10,
-            liveSyncDurationCount: 3,
-            liveMaxLatencyDurationCount: 8,
-            maxStarvationDelay: 3,
-            maxLoadingDelay: 3,
-            nudgeOffset: 0.2,
-            nudgeMaxRetry: 10,
-            fragLoadingMaxRetry: 4,
-            manifestLoadingMaxRetry: 3,
+            abrEwmaDefaultEstimate: qualityMode === "saver" ? 1_200_000 : 2_600_000,
+            abrBandWidthFactor: 0.82,
+            abrBandWidthUpFactor: 0.72,
+            maxBufferLength: 6,
+            maxMaxBufferLength: 14,
+            maxBufferSize: 16 * 1000 * 1000,
+            backBufferLength: 4,
+            liveSyncDurationCount: 1.5, // Stay right on the live broadcast edge
+            liveMaxLatencyDurationCount: 3.5, // Auto catch-up if delayed
+            maxLiveSyncPlaybackRate: 1.15, // Smooth 1.15x catch-up with zero stutter
+            maxStarvationDelay: 1.5,
+            maxLoadingDelay: 1.5,
+            nudgeOffset: 0.15,
+            nudgeMaxRetry: 8,
+            fragLoadingTimeOut: 8000,
+            manifestLoadingTimeOut: 6000,
+            levelLoadingTimeOut: 6000,
+            fragLoadingMaxRetry: 3,
+            manifestLoadingMaxRetry: 2,
           });
           hls = instance;
           instance.loadSource(streamUrl);
@@ -359,7 +387,7 @@ export function VideoPlayer({
               key: url,
               error: null,
               notice: null,
-              streamBadge: mbps ? `${res} · ${mbps}` : res,
+              streamBadge: mbps ? `${res} · ${mbps} · Low-Latency` : `${res} · Low-Latency`,
             });
           });
 
@@ -442,7 +470,13 @@ export function VideoPlayer({
       ref={containerRef}
       className="group relative flex h-full w-full flex-col justify-center overflow-hidden rounded-xl bg-black border border-white/[0.08]"
     >
-      <video ref={videoRef} controls playsInline className="h-full w-full object-contain" />
+      <video
+        ref={videoRef}
+        controls
+        playsInline
+        preload="auto"
+        className="h-full w-full object-contain"
+      />
 
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-5 py-4 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity duration-200">
         <div className="min-w-0">

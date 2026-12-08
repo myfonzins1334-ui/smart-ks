@@ -69,7 +69,7 @@ export async function GET(req: NextRequest) {
   if (range) headers["Range"] = range;
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
+  const timeout = setTimeout(() => controller.abort(), 10000);
 
   try {
     const upstream = await fetch(target, {

@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "1.7.0";
+const FALLBACK_VERSION = "1.8.0";
+const DEFAULT_NOTES =
+  "Ultra-low latency live streaming, faster channel zapping, parallel 5,000+ channel loading & live update notifications.";
 
 interface GitHubAsset {
   name: string;
@@ -32,10 +34,10 @@ export async function GET() {
   try {
     const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=5`, {
       headers: {
-        "User-Agent": "SmartKS-Updater/1.2",
+        "User-Agent": "SmartKS-Updater/1.8",
         Accept: "application/vnd.github+json",
       },
-      next: { revalidate: 120 },
+      next: { revalidate: 60 },
     });
 
     if (!res.ok) {
@@ -57,6 +59,12 @@ export async function GET() {
     const findUrl = (matcher: (name: string) => boolean) =>
       allAssets.find((a) => matcher(a.name.toLowerCase()))?.browser_download_url || null;
 
+    const rawNotes = (latest?.body || "")
+      .replace(/[#*_`>-]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 180);
+
     return NextResponse.json(
       {
         app: "Smart KS",
@@ -64,7 +72,7 @@ export async function GET() {
         version,
         versionCode: semverToCode(version),
         publishedAt: latest?.published_at || new Date().toISOString(),
-        notes: latest?.body || "5000+ viewer CDN scaling, smart low-bitrate max-resolution ABR, and anti-freeze streaming.",
+        notes: rawNotes || DEFAULT_NOTES,
         downloads: {
           android: findUrl((n) => n.endsWith(".apk")),
           windows: findUrl((n) => n.endsWith(".exe")),
@@ -76,7 +84,7 @@ export async function GET() {
       },
       {
         headers: {
-          "Cache-Control": "public, s-maxage=300, stale-while-revalidate=3600",
+          "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",
         },
       }
     );
@@ -87,7 +95,7 @@ export async function GET() {
       version: FALLBACK_VERSION,
       versionCode: semverToCode(FALLBACK_VERSION),
       publishedAt: new Date().toISOString(),
-      notes: "Smart KS Cloud Release",
+      notes: DEFAULT_NOTES,
       downloads: {},
     });
   }

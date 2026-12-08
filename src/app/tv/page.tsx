@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 import { VideoPlayer, type QualityMode } from "@/components/VideoPlayer";
@@ -31,8 +31,25 @@ const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
 const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
-const WEB_VERSION = "1.7.0";
+const WEB_VERSION = "1.8.0";
 const PAGE_SIZE = 60;
+
+function compareSemver(a: string, b: string): number {
+  const pa = String(a).replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+  }
+  return 0;
+}
+
+interface UpdateInfoPayload {
+  hasUpdate: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  notes?: string;
+  downloadUrl: string | null;
+}
 
 interface DesktopBridge {
   version: string;
@@ -40,13 +57,10 @@ interface DesktopBridge {
   proxyBaseUrl?: string;
   getAutoUpdate: () => Promise<boolean>;
   setAutoUpdate: (enabled: boolean) => Promise<boolean>;
-  checkForUpdate: () => Promise<{
-    hasUpdate: boolean;
-    currentVersion: string;
-    latestVersion: string;
-    downloadUrl: string | null;
-  }>;
+  checkForUpdate: () => Promise<UpdateInfoPayload>;
   installUpdate: (downloadUrl: string) => Promise<boolean>;
+  onUpdateAvailable?: (cb: (info: UpdateInfoPayload) => void) => () => void;
+  onUpdateProgress?: (cb: (progress: { percent: number }) => void) => () => void;
 }
 
 declare global {
@@ -87,6 +101,17 @@ export default function TVPlayerPage() {
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
   const [pendingUpdateUrl, setPendingUpdateUrl] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateBanner, setUpdateBanner] = useState<{
+    latestVersion: string;
+    currentVersion: string;
+    notes: string;
+    downloadUrl: string | null;
+    isDesktop: boolean;
+  } | null>(null);
+  const [updatingNow, setUpdatingNow] = useState(false);
+  const [updateDownloadPct, setUpdateDownloadPct] = useState<number | null>(null);
+  const dismissedUpdateRef = useRef<string>("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showMacOverlay, setShowMacOverlay] = useState(false);
@@ -162,7 +187,7 @@ export default function TVPlayerPage() {
     }
   }, []);
 
-  // Registers ALL 5,000+ public channels sequentially with strict 0% -> 100% blocking progress
+  // Registers ALL 5,000+ public channels with 4x parallel speed & strict 0% -> 100% blocking progress
   const registerAllPublicChannels = useCallback(async () => {
     if (registeringPublicRef.current) return;
     registeringPublicRef.current = true;
@@ -171,58 +196,79 @@ export default function TVPlayerPage() {
     setStartupPhase("loading_public");
     setLoadPercent(0);
     setLoadedPublicCount(0);
-    setLoadStepLabel("Starting registration...");
+    setLoadStepLabel("Starting fast registration...");
     setLoadError(null);
 
     if (playlists.length > 0 && !lastPlaylistStampRef.current) {
       lastPlaylistStampRef.current = `${playlists[0].id}:${playlists[0].updatedAt}`;
     }
 
-    const merged: Channel[] = [];
-    const seenByUrl = new Set<string>();
-    const groupSet = new Set<string>();
-    let counter = 1;
+    const packResults: Array<Channel[]> = new Array(PUBLIC_PACKS.length).fill(null).map(() => []);
+    let nextIdx = 0;
+    let completed = 0;
+    let liveCount = 0;
 
     try {
-      for (let i = 0; i < PUBLIC_PACKS.length; i++) {
-        const pack = PUBLIC_PACKS[i];
-        setLoadStepLabel(`Registering ${pack.label} (${i + 1}/${PUBLIC_PACKS.length})...`);
-        try {
-          const res = await fetch(`/api/public?pack=${encodeURIComponent(pack.id)}`);
-          if (res.ok) {
-            const data = await res.json();
-            const packChannels: Channel[] = Array.isArray(data.channels) ? data.channels : [];
-            for (const ch of packChannels) {
-              if (!ch.url || seenByUrl.has(ch.url)) continue;
-              seenByUrl.add(ch.url);
-              const groupLabel = pack.label;
-              groupSet.add(groupLabel);
-              merged.push({
-                ...ch,
-                id: `pub-${counter++}`,
-                group: groupLabel,
-              });
+      const worker = async () => {
+        while (true) {
+          const i = nextIdx++;
+          if (i >= PUBLIC_PACKS.length) return;
+          const pack = PUBLIC_PACKS[i];
+          setLoadStepLabel(`Registering ${pack.label} (${Math.min(completed + 1, PUBLIC_PACKS.length)}/${PUBLIC_PACKS.length})...`);
+          try {
+            const res = await fetch(`/api/public?pack=${encodeURIComponent(pack.id)}`);
+            if (res.ok) {
+              const data = await res.json();
+              const packChannels: Channel[] = Array.isArray(data.channels) ? data.channels : [];
+              packResults[i] = packChannels;
+              liveCount += packChannels.length;
             }
+          } catch {
+            // Continue to remaining packs if one pack fails
           }
-        } catch {
-          // Continue to remaining packs if one pack fails
+          completed += 1;
+          const pct = Math.round((completed / PUBLIC_PACKS.length) * 100);
+          setLoadPercent(pct);
+          setLoadedPublicCount(liveCount);
         }
+      };
 
-        const pct = Math.round(((i + 1) / PUBLIC_PACKS.length) * 100);
-        setLoadPercent(pct);
-        setLoadedPublicCount(merged.length);
+      const concurrency = Math.min(4, PUBLIC_PACKS.length);
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+      // Deduplicate & preserve clean deterministic pack order
+      const merged: Channel[] = [];
+      const seenByUrl = new Set<string>();
+      const orderedGroups: string[] = [];
+      let counter = 1;
+
+      for (let i = 0; i < PUBLIC_PACKS.length; i++) {
+        const packLabel = PUBLIC_PACKS[i].label;
+        let addedForPack = false;
+        for (const ch of packResults[i]) {
+          if (!ch.url || seenByUrl.has(ch.url)) continue;
+          seenByUrl.add(ch.url);
+          addedForPack = true;
+          merged.push({
+            ...ch,
+            id: `pub-${counter++}`,
+            group: packLabel,
+          });
+        }
+        if (addedForPack) orderedGroups.push(packLabel);
       }
 
+      setLoadedPublicCount(merged.length);
       setLoadStepLabel("Registration complete (100%)");
       setLoadPercent(100);
 
       // Brief hold at 100% so user clearly sees completion before entering player
-      await new Promise((r) => setTimeout(r, 350));
+      await new Promise((r) => setTimeout(r, 250));
 
       setSourceMode("public");
       setActivePublicPack("all");
       setChannels(merged);
-      setGroups(["All", ...Array.from(groupSet)]);
+      setGroups(["All", ...orderedGroups]);
       setPlaylistFormat("public");
       setSelectedGroup("All");
       setActiveKind("all");
@@ -381,25 +427,87 @@ export default function TVPlayerPage() {
     return () => clearInterval(interval);
   }, [startupPhase, macAddress, playlists.length, channels.length, refreshFromServer]);
 
+  // Universal live Update Notification checker (Desktop, Web, Samsung Tizen, LG webOS)
   useEffect(() => {
-    if (!autoUpdate) return;
-    const timer = setInterval(async () => {
+    let unsubAvail: (() => void) | undefined;
+    let unsubProgress: (() => void) | undefined;
+
+    if (typeof window !== "undefined" && window.smartKsDesktop) {
+      unsubAvail = window.smartKsDesktop.onUpdateAvailable?.((info) => {
+        if (!info?.hasUpdate) return;
+        if (dismissedUpdateRef.current === info.latestVersion) return;
+        setPendingUpdateUrl(info.downloadUrl);
+        setUpdateBanner({
+          latestVersion: info.latestVersion,
+          currentVersion: info.currentVersion,
+          notes: info.notes || "Ultra-low latency playback & performance improvements.",
+          downloadUrl: info.downloadUrl,
+          isDesktop: true,
+        });
+      });
+      unsubProgress = window.smartKsDesktop.onUpdateProgress?.(({ percent }) => {
+        setUpdateDownloadPct(percent);
+      });
+    }
+
+    if (!autoUpdate) {
+      return () => {
+        unsubAvail?.();
+        unsubProgress?.();
+      };
+    }
+
+    const checkCloudUpdate = async () => {
       try {
-        const res = await fetch("/api/version");
+        if (window.smartKsDesktop) {
+          const info = await window.smartKsDesktop.checkForUpdate();
+          if (info.hasUpdate && info.downloadUrl && dismissedUpdateRef.current !== info.latestVersion) {
+            setPendingUpdateUrl(info.downloadUrl);
+            setUpdateBanner({
+              latestVersion: info.latestVersion,
+              currentVersion: info.currentVersion,
+              notes: info.notes || "Ultra-low latency playback & performance improvements.",
+              downloadUrl: info.downloadUrl,
+              isDesktop: true,
+            });
+          }
+          return;
+        }
+
+        const res = await fetch("/api/version", { cache: "no-store" });
         if (!res.ok) return;
         const data = await res.json();
-        if (data.version && data.version !== WEB_VERSION && !window.smartKsDesktop) {
-          window.location.reload();
+        const latest = String(data.version || "");
+        if (
+          latest &&
+          compareSemver(latest, WEB_VERSION) > 0 &&
+          dismissedUpdateRef.current !== latest
+        ) {
+          setUpdateBanner({
+            latestVersion: latest,
+            currentVersion: WEB_VERSION,
+            notes: data.notes || "New features, faster streaming & bug fixes.",
+            downloadUrl: null,
+            isDesktop: false,
+          });
         }
       } catch {
-        // ignore
+        // ignore network hiccups during background check
       }
-    }, 30 * 60 * 1000);
-    return () => clearInterval(timer);
+    };
+
+    const initialTimer = setTimeout(() => void checkCloudUpdate(), 3000);
+    const interval = setInterval(() => void checkCloudUpdate(), 15 * 60 * 1000);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      unsubAvail?.();
+      unsubProgress?.();
+    };
   }, [autoUpdate]);
 
   const filteredChannels = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     return channels.filter((ch) => {
       if (activeKind === "favorites" && !favorites.includes(ch.url)) return false;
       if (activeKind !== "all" && activeKind !== "favorites" && ch.kind !== activeKind)
@@ -410,7 +518,7 @@ export default function TVPlayerPage() {
       }
       return true;
     });
-  }, [channels, activeKind, selectedGroup, searchQuery, favorites]);
+  }, [channels, activeKind, selectedGroup, deferredSearchQuery, favorites]);
 
   const totalPages = Math.max(1, Math.ceil(filteredChannels.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages - 1);
@@ -549,14 +657,31 @@ export default function TVPlayerPage() {
         if (res.hasUpdate && res.downloadUrl) {
           setUpdateStatus(`Update available: v${res.latestVersion} (installed: v${res.currentVersion})`);
           setPendingUpdateUrl(res.downloadUrl);
+          dismissedUpdateRef.current = "";
+          setUpdateBanner({
+            latestVersion: res.latestVersion,
+            currentVersion: res.currentVersion,
+            notes: res.notes || "Performance improvements & ultra-low latency streaming.",
+            downloadUrl: res.downloadUrl,
+            isDesktop: true,
+          });
         } else {
           setUpdateStatus(`Smart KS v${res.currentVersion} is up to date.`);
         }
       } else {
-        const res = await fetch("/api/version");
+        const res = await fetch("/api/version", { cache: "no-store" });
         const data = await res.json();
-        if (data.version && data.version !== WEB_VERSION) {
-          setUpdateStatus(`New version v${data.version} available. Refresh to update.`);
+        const latest = String(data.version || "");
+        if (latest && compareSemver(latest, WEB_VERSION) > 0) {
+          setUpdateStatus(`New version v${latest} available.`);
+          dismissedUpdateRef.current = "";
+          setUpdateBanner({
+            latestVersion: latest,
+            currentVersion: WEB_VERSION,
+            notes: data.notes || "Performance improvements & ultra-low latency streaming.",
+            downloadUrl: null,
+            isDesktop: false,
+          });
         } else {
           setUpdateStatus(`Smart KS v${WEB_VERSION} is up to date.`);
         }
@@ -570,15 +695,120 @@ export default function TVPlayerPage() {
 
   async function handleInstallDesktopUpdate() {
     if (!pendingUpdateUrl || !window.smartKsDesktop) return;
+    setUpdatingNow(true);
+    setUpdateDownloadPct(0);
     setUpdateStatus("Downloading update installer...");
-    await window.smartKsDesktop.installUpdate(pendingUpdateUrl);
-    setUpdateStatus("Installer downloaded and opened.");
+    try {
+      await window.smartKsDesktop.installUpdate(pendingUpdateUrl);
+      setUpdateStatus("Installer downloaded and opened.");
+    } catch {
+      setUpdateStatus("Could not download installer. Try again.");
+    } finally {
+      setUpdatingNow(false);
+    }
   }
+
+  async function handleUpdateNow() {
+    if (!updateBanner || updatingNow) return;
+    setUpdatingNow(true);
+    if (updateBanner.isDesktop && updateBanner.downloadUrl && window.smartKsDesktop) {
+      setUpdateDownloadPct(0);
+      try {
+        await window.smartKsDesktop.installUpdate(updateBanner.downloadUrl);
+        setUpdateBanner(null);
+      } catch {
+        setUpdateStatus("Update download failed. Try again from Settings.");
+      } finally {
+        setUpdatingNow(false);
+      }
+      return;
+    }
+
+    // Web / Smart TV (Samsung Tizen, LG webOS): instant cache-busting reload to newest cloud build
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set("v", updateBanner.latestVersion);
+    window.location.replace(nextUrl.toString());
+  }
+
+  function handleUpdateLater() {
+    if (updateBanner) {
+      dismissedUpdateRef.current = updateBanner.latestVersion;
+    }
+    setUpdateBanner(null);
+  }
+
+  const updateNotificationCard =
+    updateBanner && startupPhase !== "loading_public" ? (
+      <div
+        role="dialog"
+        aria-label="Update Available"
+        className="fixed bottom-5 right-5 z-[60] w-[360px] max-w-[calc(100vw-2rem)] rounded-2xl border border-white/[0.15] bg-[#0A0A0D]/95 p-5 shadow-2xl backdrop-blur-md space-y-3.5"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Update Available · v{updateBanner.currentVersion} → v{updateBanner.latestVersion}
+            </div>
+            <h3 className="text-[15px] font-semibold text-white">
+              Smart KS v{updateBanner.latestVersion} is ready
+            </h3>
+            <p className="text-[12px] leading-relaxed text-zinc-400">{updateBanner.notes}</p>
+          </div>
+          {!updatingNow && (
+            <button
+              type="button"
+              onClick={handleUpdateLater}
+              className="rounded-lg p-1 text-zinc-500 hover:bg-white/[0.06] hover:text-white transition"
+              title="Update Later"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        {updatingNow && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between font-mono text-[11px] text-zinc-300">
+              <span>{updateBanner.isDesktop ? "Downloading installer..." : "Applying update..."}</span>
+              {updateDownloadPct !== null && <span>{updateDownloadPct}%</span>}
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.1]">
+              <div
+                className="h-full rounded-full bg-white transition-all duration-200"
+                style={{ width: `${updateDownloadPct ?? 100}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 pt-0.5">
+          <button
+            type="button"
+            disabled={updatingNow}
+            onClick={() => void handleUpdateNow()}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-4 py-2.5 text-[12px] font-medium text-black hover:bg-zinc-200 transition disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-white/60"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {updatingNow ? "Updating..." : "Update Now"}
+          </button>
+          <button
+            type="button"
+            disabled={updatingNow}
+            onClick={handleUpdateLater}
+            className="flex-1 rounded-xl border border-white/[0.14] bg-white/[0.03] px-4 py-2.5 text-[12px] font-medium text-zinc-200 hover:bg-white/[0.08] transition disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-white/50"
+          >
+            Update Later
+          </button>
+        </div>
+      </div>
+    ) : null;
 
   // 1. STARTUP CHOICE SCREEN (Shown every time the app opens)
   if (startupPhase === "prompt") {
     return (
       <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col items-center justify-center p-6">
+        {updateNotificationCard}
         <div className="w-full max-w-lg rounded-2xl border border-white/[0.1] bg-[#0A0A0D] p-8 sm:p-10 text-center space-y-6 shadow-2xl">
           <div className="flex justify-center">
             <Logo size={42} showWordmark={false} />
@@ -835,6 +1065,7 @@ export default function TVPlayerPage() {
     return (
       <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col">
         {settingsModal}
+        {updateNotificationCard}
         <header className="flex h-16 items-center justify-between border-b border-white/[0.07] px-6">
           <div className="flex items-center gap-3">
             {!isAppMode && (
@@ -941,6 +1172,7 @@ export default function TVPlayerPage() {
   return (
     <div className="flex h-screen flex-col bg-[#050507] text-zinc-100 overflow-hidden">
       {settingsModal}
+      {updateNotificationCard}
       <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#050507] px-4">
         <div className="flex items-center gap-2.5">
           <button

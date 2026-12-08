@@ -168,7 +168,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="SMART KS  •  v1.7.0"
+                android:text="SMART KS  •  v1.8.0"
                 android:letterSpacing="0.14"
                 android:textColor="#A1A1AA"
                 android:textSize="11sp"
@@ -399,7 +399,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:letterSpacing="0.14"
-                android:text="SMART KS  •  v1.7.0"
+                android:text="SMART KS  •  v1.8.0"
                 android:textColor="#A1A1AA"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -524,6 +524,112 @@
                 android:progress="0"
                 android:progressTint="#FFFFFF"
                 android:progressBackgroundTint="#26FFFFFF" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Update Notification Overlay (Update Now / Update Later) -->
+    <LinearLayout
+        android:id="@+id/updateNotificationOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#CC050507"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:padding="28dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="480dp"
+            android:layout_height="wrap_content"
+            android:background="#0C0C10"
+            android:orientation="vertical"
+            android:padding="28dp">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:letterSpacing="0.14"
+                android:text="NEW UPDATE AVAILABLE"
+                android:textColor="#34D399"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvUpdateTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Smart KS Update Ready"
+                android:textColor="#FFFFFF"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvUpdateNotes"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Ultra-low latency streaming &amp; faster channel zapping."
+                android:textColor="#A1A1AA"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvUpdateProgress"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:fontFamily="monospace"
+                android:text="Downloading update... 0%"
+                android:textColor="#D4D4D8"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <ProgressBar
+                android:id="@+id/pbUpdateDownload"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="8dp"
+                android:layout_marginTop="8dp"
+                android:max="100"
+                android:progress="0"
+                android:progressTint="#FFFFFF"
+                android:progressBackgroundTint="#26FFFFFF"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="22dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnUpdateNow"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_marginEnd="10dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/button_selector"
+                    android:focusable="true"
+                    android:text="Update Now"
+                    android:textAllCaps="false"
+                    android:textColor="@color/button_text"
+                    android:textSize="14sp" />
+
+                <Button
+                    android:id="@+id/btnUpdateLater"
+                    android:layout_width="0dp"
+                    android:layout_height="46dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/button_selector"
+                    android:focusable="true"
+                    android:text="Update Later"
+                    android:textAllCaps="false"
+                    android:textColor="@color/button_text"
+                    android:textSize="14sp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>

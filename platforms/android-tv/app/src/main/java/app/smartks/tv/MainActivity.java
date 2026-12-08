@@ -44,8 +44,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 public final class MainActivity extends AppCompatActivity {
 
@@ -53,8 +55,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
     private static final String KEY_QUALITY = "quality_mode";
-    private static final int CURRENT_VERSION_CODE = 10700;
-    private static final String CURRENT_VERSION_NAME = "1.7.0";
+    private static final int CURRENT_VERSION_CODE = 10800;
+    private static final String CURRENT_VERSION_NAME = "1.8.0";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -65,17 +67,25 @@ public final class MainActivity extends AppCompatActivity {
     private PlayerView playerView;
     private ExoPlayer player;
     private DefaultTrackSelector trackSelector;
+    private DefaultMediaSourceFactory defaultMediaSourceFactory;
     private View pairingScreen;
     private View sidebarPanel;
     private View settingsOverlay;
     private View startupPromptScreen;
     private View publicLoadingScreen;
+    private View updateNotificationOverlay;
     private View nowPlayingBanner;
     private TextView tvStartupMac;
     private TextView tvLoadingPercent;
     private TextView tvLoadingStep;
     private TextView tvLoadingCount;
     private ProgressBar pbLoading;
+    private TextView tvUpdateTitle;
+    private TextView tvUpdateNotes;
+    private TextView tvUpdateProgress;
+    private ProgressBar pbUpdateDownload;
+    private Button btnUpdateNow;
+    private Button btnUpdateLater;
     private TextView tvMacAddress;
     private TextView tvSidebarMac;
     private TextView tvPairingStatus;
@@ -92,7 +102,7 @@ public final class MainActivity extends AppCompatActivity {
     private ChannelAdapter adapter;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService executor = Executors.newFixedThreadPool(2);
+    private final ExecutorService executor = Executors.newFixedThreadPool(4);
 
     private String deviceMac;
     private String lastPlaylistStamp = "";
@@ -108,9 +118,22 @@ public final class MainActivity extends AppCompatActivity {
     private int unpairedPollCount = 0;
     private boolean startupCompleted = false;
     private boolean publicRegistrationBusy = false;
+    private boolean updateDownloadBusy = false;
+    private int dismissedUpdateVersionCode = 0;
+    private ApiClient.VersionInfo pendingUpdateInfo = null;
     private JSONObject cachedPrivatePlaylist = null;
     private boolean pollingActive = false;
     private long lastBackPress = 0;
+
+    private final Runnable updateCheckRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (autoUpdateEnabled) {
+                checkForAppUpdate(false);
+            }
+            mainHandler.postDelayed(this, 15 * 60 * 1000L);
+        }
+    };
 
     private final Runnable hideBannerRunnable = () -> {
         if (nowPlayingBanner != null) nowPlayingBanner.setVisibility(View.GONE);
@@ -147,12 +170,19 @@ public final class MainActivity extends AppCompatActivity {
         settingsOverlay = findViewById(R.id.settingsOverlay);
         startupPromptScreen = findViewById(R.id.startupPromptScreen);
         publicLoadingScreen = findViewById(R.id.publicLoadingScreen);
+        updateNotificationOverlay = findViewById(R.id.updateNotificationOverlay);
         nowPlayingBanner = findViewById(R.id.nowPlayingBanner);
         tvStartupMac = findViewById(R.id.tvStartupMac);
         tvLoadingPercent = findViewById(R.id.tvLoadingPercent);
         tvLoadingStep = findViewById(R.id.tvLoadingStep);
         tvLoadingCount = findViewById(R.id.tvLoadingCount);
         pbLoading = findViewById(R.id.pbLoading);
+        tvUpdateTitle = findViewById(R.id.tvUpdateTitle);
+        tvUpdateNotes = findViewById(R.id.tvUpdateNotes);
+        tvUpdateProgress = findViewById(R.id.tvUpdateProgress);
+        pbUpdateDownload = findViewById(R.id.pbUpdateDownload);
+        btnUpdateNow = findViewById(R.id.btnUpdateNow);
+        btnUpdateLater = findViewById(R.id.btnUpdateLater);
         tvMacAddress = findViewById(R.id.tvMacAddress);
         tvSidebarMac = findViewById(R.id.tvSidebarMac);
         tvPairingStatus = findViewById(R.id.tvPairingStatus);
@@ -191,7 +221,7 @@ public final class MainActivity extends AppCompatActivity {
 
         rvChannels.setLayoutManager(new LinearLayoutManager(this));
         rvChannels.setHasFixedSize(true);
-        rvChannels.setItemViewCacheSize(10);
+        rvChannels.setItemViewCacheSize(20);
         adapter = new ChannelAdapter((pos, ch) -> {
             playChannel(pos);
             sidebarPanel.setVisibility(View.GONE);
@@ -202,6 +232,8 @@ public final class MainActivity extends AppCompatActivity {
         btnDemo.setOnClickListener(v -> registerAllPublicChannelsWithProgress());
         btnStartupYes.setOnClickListener(v -> registerAllPublicChannelsWithProgress());
         btnStartupNo.setOnClickListener(v -> enterPrivateM3UMode());
+        btnUpdateNow.setOnClickListener(v -> startPendingUpdateDownload());
+        btnUpdateLater.setOnClickListener(v -> dismissUpdateNotification());
         btnStartupYes.requestFocus();
         btnPairingSettings.setOnClickListener(v -> openSettings());
         btnSidebarSettings.setOnClickListener(v -> openSettings());
@@ -241,6 +273,7 @@ public final class MainActivity extends AppCompatActivity {
             if (!publicRegistrationBusy
                     && startupPromptScreen.getVisibility() != View.VISIBLE
                     && publicLoadingScreen.getVisibility() != View.VISIBLE
+                    && updateNotificationOverlay.getVisibility() != View.VISIBLE
                     && pairingScreen.getVisibility() != View.VISIBLE
                     && settingsOverlay.getVisibility() != View.VISIBLE) {
                 sidebarPanel.setVisibility(
@@ -252,10 +285,8 @@ public final class MainActivity extends AppCompatActivity {
         initPlayer();
         registerAndSync();
 
-        // Automatic background update check (only when Auto-Update is ON)
-        if (autoUpdateEnabled) {
-            mainHandler.postDelayed(() -> checkForAppUpdate(false), 5000);
-        }
+        // Automatic periodic update notifications (4s after launch + every 15 min when enabled)
+        mainHandler.postDelayed(updateCheckRunnable, 4000);
     }
 
     private void updateQualityButtonText() {
@@ -317,15 +348,15 @@ public final class MainActivity extends AppCompatActivity {
             try {
                 ApiClient.VersionInfo info = ApiClient.fetchLatestVersion();
                 if (info.versionCode > CURRENT_VERSION_CODE && !info.androidApkUrl.isEmpty()) {
+                    if (!manual && info.versionCode == dismissedUpdateVersionCode) {
+                        return;
+                    }
+                    pendingUpdateInfo = info;
                     mainHandler.post(() -> {
-                        tvUpdateStatus.setText("Downloading Smart KS v" + info.version + "...");
-                        Toast.makeText(this, "Downloading Smart KS v" + info.version + "...", Toast.LENGTH_LONG).show();
-                    });
-                    File apkFile = new File(getCacheDir(), "smartks-update.apk");
-                    ApiClient.downloadFile(info.androidApkUrl, apkFile);
-                    mainHandler.post(() -> {
-                        tvUpdateStatus.setText("Installing Smart KS v" + info.version + "...");
-                        launchApkInstaller(apkFile);
+                        tvUpdateStatus.setText("Smart KS v" + info.version + " is available!");
+                        if (!publicRegistrationBusy) {
+                            showUpdateNotification(info);
+                        }
                     });
                 } else if (manual) {
                     mainHandler.post(() ->
@@ -336,6 +367,76 @@ public final class MainActivity extends AppCompatActivity {
                     mainHandler.post(() ->
                             tvUpdateStatus.setText("Update check failed: " + e.getMessage()));
                 }
+            }
+        });
+    }
+
+    private void showUpdateNotification(ApiClient.VersionInfo info) {
+        if (info == null || updateDownloadBusy) return;
+        settingsOverlay.setVisibility(View.GONE);
+        tvUpdateTitle.setText("Smart KS v" + info.version + " Available");
+        tvUpdateNotes.setText(
+                (info.notes != null && !info.notes.isEmpty())
+                        ? info.notes + "\nInstalled: v" + CURRENT_VERSION_NAME
+                        : "Ultra-low latency streaming & faster performance.\nInstalled: v" + CURRENT_VERSION_NAME
+        );
+        tvUpdateProgress.setVisibility(View.GONE);
+        pbUpdateDownload.setVisibility(View.GONE);
+        pbUpdateDownload.setProgress(0);
+        btnUpdateNow.setEnabled(true);
+        btnUpdateLater.setEnabled(true);
+        btnUpdateNow.setText("Update Now");
+        updateNotificationOverlay.setVisibility(View.VISIBLE);
+        btnUpdateNow.requestFocus();
+    }
+
+    private void dismissUpdateNotification() {
+        if (updateDownloadBusy) return;
+        if (pendingUpdateInfo != null) {
+            dismissedUpdateVersionCode = pendingUpdateInfo.versionCode;
+        }
+        updateNotificationOverlay.setVisibility(View.GONE);
+        if (startupPromptScreen.getVisibility() == View.VISIBLE) {
+            findViewById(R.id.btnStartupYes).requestFocus();
+        } else if (sidebarPanel.getVisibility() == View.VISIBLE) {
+            rvChannels.requestFocus();
+        }
+    }
+
+    private void startPendingUpdateDownload() {
+        if (pendingUpdateInfo == null || updateDownloadBusy) return;
+        final ApiClient.VersionInfo info = pendingUpdateInfo;
+        updateDownloadBusy = true;
+        btnUpdateNow.setEnabled(false);
+        btnUpdateLater.setEnabled(false);
+        btnUpdateNow.setText("Downloading...");
+        tvUpdateProgress.setVisibility(View.VISIBLE);
+        pbUpdateDownload.setVisibility(View.VISIBLE);
+        tvUpdateProgress.setText("Downloading Smart KS v" + info.version + "... 0%");
+        pbUpdateDownload.setProgress(0);
+
+        executor.execute(() -> {
+            try {
+                File apkFile = new File(getCacheDir(), "smartks-update.apk");
+                ApiClient.downloadFile(info.androidApkUrl, apkFile, pct -> mainHandler.post(() -> {
+                    pbUpdateDownload.setProgress(pct);
+                    tvUpdateProgress.setText("Downloading Smart KS v" + info.version + "... " + pct + "%");
+                }));
+                mainHandler.post(() -> {
+                    updateDownloadBusy = false;
+                    tvUpdateProgress.setText("Opening installer for v" + info.version + "...");
+                    tvUpdateStatus.setText("Installing Smart KS v" + info.version + "...");
+                    updateNotificationOverlay.setVisibility(View.GONE);
+                    launchApkInstaller(apkFile);
+                });
+            } catch (Exception e) {
+                mainHandler.post(() -> {
+                    updateDownloadBusy = false;
+                    btnUpdateNow.setEnabled(true);
+                    btnUpdateLater.setEnabled(true);
+                    btnUpdateNow.setText("Update Now");
+                    tvUpdateProgress.setText("Download failed: " + e.getMessage());
+                });
             }
         });
     }
@@ -389,21 +490,25 @@ public final class MainActivity extends AppCompatActivity {
         trackSelector = new DefaultTrackSelector(this);
         applyTrackSelectorQuality();
 
+        // Ultra-low latency & instant zapping buffer tuned for fast start + 1GB RAM TV boxes
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(6000, 20000, 1500, 3500)
+                .setBufferDurationsMs(1500, 8000, 400, 1000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(10000)
-                .setReadTimeoutMs(15000)
-                .setUserAgent("SmartKS-Android/1.7");
+                .setKeepPostFor302Redirects(true)
+                .setConnectTimeoutMs(6000)
+                .setReadTimeoutMs(10000)
+                .setUserAgent("SmartKS-Android/1.8");
+
+        defaultMediaSourceFactory = new DefaultMediaSourceFactory(httpFactory);
 
         player = new ExoPlayer.Builder(this)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
-                .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
+                .setMediaSourceFactory(defaultMediaSourceFactory)
                 .build();
 
         player.setPlayWhenReady(true);
@@ -416,7 +521,7 @@ public final class MainActivity extends AppCompatActivity {
                     tvPlayerStatus.setText("Buffering...");
                 } else if (state == Player.STATE_READY) {
                     currentReconnectAttempt = 0;
-                    tvPlayerStatus.setText("Live • Adaptive Low-Bitrate");
+                    tvPlayerStatus.setText("Live • Ultra-Low Latency");
                 }
             }
 
@@ -428,10 +533,10 @@ public final class MainActivity extends AppCompatActivity {
                             ? ch.backupUrls.get(currentBackupAttempt)
                             : ch.url;
 
-                    // Anti-freeze silent reconnect up to 2 times before switching mirrors
+                    // Fast anti-freeze silent reconnect up to 2 times before switching mirrors
                     if (currentReconnectAttempt < 2) {
                         currentReconnectAttempt++;
-                        long backoffMs = currentReconnectAttempt * 1500L;
+                        long backoffMs = currentReconnectAttempt * 600L;
                         tvPlayerStatus.setText("Reconnecting (" + currentReconnectAttempt + "/2)...");
                         showBannerTemporary();
                         mainHandler.postDelayed(() -> startExoPlayback(ch, activeUrl), backoffMs);
@@ -507,53 +612,80 @@ public final class MainActivity extends AppCompatActivity {
         tvLoadingCount.setText("0 channels registered • Please wait until 100%");
 
         executor.execute(() -> {
+            final int totalPacks = PUBLIC_PACK_IDS.length;
+            final List<List<Channel>> packBuckets = new ArrayList<>(totalPacks);
+            for (int i = 0; i < totalPacks; i++) {
+                packBuckets.add(Collections.emptyList());
+            }
+
+            final AtomicInteger completedPacks = new AtomicInteger(0);
+            final AtomicInteger liveRawCount = new AtomicInteger(0);
+            final CountDownLatch latch = new CountDownLatch(totalPacks);
+            final ExecutorService packPool = Executors.newFixedThreadPool(4);
+
+            try {
+                for (int i = 0; i < totalPacks; i++) {
+                    final int idx = i;
+                    final String packId = PUBLIC_PACK_IDS[i];
+                    final String packLabel = PUBLIC_PACK_LABELS[i];
+                    packPool.execute(() -> {
+                        try {
+                            ApiClient.PlaylistResult result = ApiClient.fetchPublicPack(packId);
+                            synchronized (packBuckets) {
+                                packBuckets.set(idx, result.channels);
+                            }
+                            liveRawCount.addAndGet(result.channels.size());
+                        } catch (Exception ignored) {
+                            // Continue registering remaining packs
+                        } finally {
+                            int doneNow = completedPacks.incrementAndGet();
+                            int pct = Math.round((doneNow * 100f) / totalPacks);
+                            int countNow = liveRawCount.get();
+                            mainHandler.post(() -> {
+                                tvLoadingStep.setText("Registering " + packLabel + " (" + doneNow + "/" + totalPacks + ")...");
+                                tvLoadingPercent.setText(pct + "%");
+                                pbLoading.setProgress(pct);
+                                tvLoadingCount.setText(countNow + " channels registered • Please wait until 100%");
+                            });
+                            latch.countDown();
+                        }
+                    });
+                }
+                latch.await();
+            } catch (InterruptedException ignored) {
+            } finally {
+                packPool.shutdownNow();
+            }
+
             List<Channel> merged = new ArrayList<>();
             Set<String> seenUrls = new HashSet<>();
             List<String> loadedGroups = new ArrayList<>();
             loadedGroups.add("All");
 
-            int totalPacks = PUBLIC_PACK_IDS.length;
             for (int i = 0; i < totalPacks; i++) {
-                final int stepIdx = i;
-                final String packId = PUBLIC_PACK_IDS[i];
-                final String packLabel = PUBLIC_PACK_LABELS[i];
-
-                mainHandler.post(() -> tvLoadingStep.setText(
-                        "Registering " + packLabel + " (" + (stepIdx + 1) + "/" + totalPacks + ")..."
-                ));
-
-                try {
-                    ApiClient.PlaylistResult result = ApiClient.fetchPublicPack(packId);
-                    boolean addedAny = false;
-                    for (int c = 0; c < result.channels.size(); c++) {
-                        Channel ch = result.channels.get(c);
-                        if (ch.url.isEmpty() || seenUrls.contains(ch.url)) continue;
-                        seenUrls.add(ch.url);
-                        merged.add(new Channel(ch.name, ch.url, ch.backupUrls, packLabel, ch.userAgent, ch.referer));
-                        addedAny = true;
-                    }
-                    if (addedAny) loadedGroups.add(packLabel);
-                } catch (Exception ignored) {
-                    // Continue registering remaining packs
+                String packLabel = PUBLIC_PACK_LABELS[i];
+                List<Channel> list = packBuckets.get(i);
+                boolean addedAny = false;
+                for (int c = 0; c < list.size(); c++) {
+                    Channel ch = list.get(c);
+                    if (ch.url.isEmpty() || seenUrls.contains(ch.url)) continue;
+                    seenUrls.add(ch.url);
+                    merged.add(new Channel(ch.name, ch.url, ch.backupUrls, packLabel, ch.userAgent, ch.referer));
+                    addedAny = true;
                 }
-
-                final int pct = Math.round(((i + 1) * 100f) / totalPacks);
-                final int countNow = merged.size();
-                mainHandler.post(() -> {
-                    tvLoadingPercent.setText(pct + "%");
-                    pbLoading.setProgress(pct);
-                    tvLoadingCount.setText(countNow + " channels registered • Please wait until 100%");
-                });
+                if (addedAny) loadedGroups.add(packLabel);
             }
 
+            final int finalCount = merged.size();
             mainHandler.post(() -> {
                 tvLoadingPercent.setText("100%");
                 pbLoading.setProgress(100);
                 tvLoadingStep.setText("Registration complete (100%)");
+                tvLoadingCount.setText(finalCount + " channels registered • Opening player...");
             });
 
             try {
-                Thread.sleep(350);
+                Thread.sleep(250);
             } catch (InterruptedException ignored) {
             }
 
@@ -574,6 +706,9 @@ public final class MainActivity extends AppCompatActivity {
                     tvPairingStatus.setText("Could not load public channels.");
                 }
                 startPolling();
+                if (pendingUpdateInfo != null && pendingUpdateInfo.versionCode != dismissedUpdateVersionCode) {
+                    showUpdateNotification(pendingUpdateInfo);
+                }
             });
         });
     }
@@ -666,20 +801,37 @@ public final class MainActivity extends AppCompatActivity {
 
     @OptIn(markerClass = UnstableApi.class)
     private void startExoPlayback(Channel ch, String streamUrl) {
-        DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                .setAllowCrossProtocolRedirects(true)
-                .setConnectTimeoutMs(10000)
-                .setReadTimeoutMs(15000)
-                .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.7" : ch.userAgent);
+        DefaultMediaSourceFactory sourceFactory = defaultMediaSourceFactory;
+        if (!ch.userAgent.isEmpty() || !ch.referer.isEmpty() || sourceFactory == null) {
+            DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setKeepPostFor302Redirects(true)
+                    .setConnectTimeoutMs(6000)
+                    .setReadTimeoutMs(10000)
+                    .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.8" : ch.userAgent);
 
-        if (!ch.referer.isEmpty()) {
-            Map<String, String> headers = new HashMap<>();
-            headers.put("Referer", ch.referer);
-            httpFactory.setDefaultRequestProperties(headers);
+            if (!ch.referer.isEmpty()) {
+                Map<String, String> headers = new HashMap<>();
+                headers.put("Referer", ch.referer);
+                httpFactory.setDefaultRequestProperties(headers);
+            }
+            sourceFactory = new DefaultMediaSourceFactory(httpFactory);
         }
 
-        DefaultMediaSourceFactory sourceFactory = new DefaultMediaSourceFactory(httpFactory);
-        player.setMediaSource(sourceFactory.createMediaSource(MediaItem.fromUri(streamUrl)));
+        MediaItem mediaItem = new MediaItem.Builder()
+                .setUri(streamUrl)
+                .setLiveConfiguration(
+                        new MediaItem.LiveConfiguration.Builder()
+                                .setTargetOffsetMs(1500)
+                                .setMinOffsetMs(500)
+                                .setMaxOffsetMs(3500)
+                                .setMinPlaybackSpeed(0.97f)
+                                .setMaxPlaybackSpeed(1.08f)
+                                .build()
+                )
+                .build();
+
+        player.setMediaSource(sourceFactory.createMediaSource(mediaItem));
         player.prepare();
         player.play();
     }
@@ -706,6 +858,15 @@ public final class MainActivity extends AppCompatActivity {
         // Strictly block leaving or skipping while 0% -> 100% registration is running!
         if (publicRegistrationBusy || publicLoadingScreen.getVisibility() == View.VISIBLE) {
             return true;
+        }
+
+        if (updateNotificationOverlay.getVisibility() == View.VISIBLE) {
+            if (updateDownloadBusy) return true;
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                dismissUpdateNotification();
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
         }
 
         if (!startupCompleted || startupPromptScreen.getVisibility() == View.VISIBLE) {
