@@ -1,7 +1,10 @@
 package app.smartks.tv;
 
 import android.annotation.SuppressLint;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -14,6 +17,7 @@ import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.FileProvider;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
@@ -27,6 +31,7 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.io.File;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -42,11 +47,15 @@ public final class MainActivity extends AppCompatActivity {
 
     private static final String PREFS = "smartks_prefs";
     private static final String KEY_MAC = "device_mac";
+    private static final String KEY_AUTO_UPDATE = "auto_update";
+    private static final int CURRENT_VERSION_CODE = 10200;
+    private static final String CURRENT_VERSION_NAME = "1.2.0";
 
     private PlayerView playerView;
     private ExoPlayer player;
     private View pairingScreen;
     private View sidebarPanel;
+    private View settingsOverlay;
     private View nowPlayingBanner;
     private TextView tvMacAddress;
     private TextView tvSidebarMac;
@@ -56,13 +65,17 @@ public final class MainActivity extends AppCompatActivity {
     private TextView tvNowGroup;
     private TextView tvNowTitle;
     private TextView tvPlayerStatus;
+    private TextView tvSettingsMeta;
+    private TextView tvUpdateStatus;
+    private Button btnToggleAutoUpdate;
     private RecyclerView rvChannels;
     private ChannelAdapter adapter;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newFixedThreadPool(2);
 
     private String deviceMac;
+    private boolean autoUpdateEnabled = true;
     private List<Channel> allChannels = Collections.emptyList();
     private List<Channel> filteredChannels = Collections.emptyList();
     private List<String> groups = Collections.singletonList("All");
@@ -92,6 +105,7 @@ public final class MainActivity extends AppCompatActivity {
         playerView = findViewById(R.id.playerView);
         pairingScreen = findViewById(R.id.pairingScreen);
         sidebarPanel = findViewById(R.id.sidebarPanel);
+        settingsOverlay = findViewById(R.id.settingsOverlay);
         nowPlayingBanner = findViewById(R.id.nowPlayingBanner);
         tvMacAddress = findViewById(R.id.tvMacAddress);
         tvSidebarMac = findViewById(R.id.tvSidebarMac);
@@ -101,14 +115,27 @@ public final class MainActivity extends AppCompatActivity {
         tvNowGroup = findViewById(R.id.tvNowGroup);
         tvNowTitle = findViewById(R.id.tvNowTitle);
         tvPlayerStatus = findViewById(R.id.tvPlayerStatus);
+        tvSettingsMeta = findViewById(R.id.tvSettingsMeta);
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus);
+        btnToggleAutoUpdate = findViewById(R.id.btnToggleAutoUpdate);
         rvChannels = findViewById(R.id.rvChannels);
 
         Button btnReload = findViewById(R.id.btnReload);
         Button btnDemo = findViewById(R.id.btnDemo);
+        Button btnPairingSettings = findViewById(R.id.btnPairingSettings);
+        Button btnSidebarSettings = findViewById(R.id.btnSidebarSettings);
+        Button btnCheckUpdateNow = findViewById(R.id.btnCheckUpdateNow);
+        Button btnShowMac = findViewById(R.id.btnShowMac);
+        Button btnCloseSettings = findViewById(R.id.btnCloseSettings);
 
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        autoUpdateEnabled = sp.getBoolean(KEY_AUTO_UPDATE, true);
         deviceMac = getOrCreatePersistentMac();
+
         tvMacAddress.setText(deviceMac);
-        tvSidebarMac.setText(deviceMac);
+        tvSidebarMac.setText(deviceMac + " • 0 Reload • Menu Settings");
+        tvSettingsMeta.setText("Smart KS v" + CURRENT_VERSION_NAME + " • MAC " + deviceMac);
+        updateAutoUpdateButtonText();
 
         rvChannels.setLayoutManager(new LinearLayoutManager(this));
         rvChannels.setHasFixedSize(true);
@@ -121,8 +148,33 @@ public final class MainActivity extends AppCompatActivity {
 
         btnReload.setOnClickListener(v -> checkServerPlaylist(true));
         btnDemo.setOnClickListener(v -> loadPublicDemo());
+        btnPairingSettings.setOnClickListener(v -> openSettings());
+        btnSidebarSettings.setOnClickListener(v -> openSettings());
+        btnCloseSettings.setOnClickListener(v -> closeSettings());
+
+        btnToggleAutoUpdate.setOnClickListener(v -> {
+            autoUpdateEnabled = !autoUpdateEnabled;
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_AUTO_UPDATE, autoUpdateEnabled)
+                    .apply();
+            updateAutoUpdateButtonText();
+            tvUpdateStatus.setText(autoUpdateEnabled
+                    ? "Auto-update enabled."
+                    : "Auto-update disabled. You can still update manually.");
+        });
+
+        btnCheckUpdateNow.setOnClickListener(v -> checkForAppUpdate(true));
+        btnShowMac.setOnClickListener(v -> {
+            closeSettings();
+            pairingScreen.setVisibility(View.VISIBLE);
+            sidebarPanel.setVisibility(View.GONE);
+            checkServerPlaylist(true);
+        });
+
         playerView.setOnClickListener(v -> {
-            if (pairingScreen.getVisibility() != View.VISIBLE) {
+            if (pairingScreen.getVisibility() != View.VISIBLE
+                    && settingsOverlay.getVisibility() != View.VISIBLE) {
                 sidebarPanel.setVisibility(
                         sidebarPanel.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE
                 );
@@ -131,6 +183,79 @@ public final class MainActivity extends AppCompatActivity {
 
         initPlayer();
         registerAndSync();
+
+        // Automatic background update check (only when Auto-Update is ON)
+        if (autoUpdateEnabled) {
+            mainHandler.postDelayed(() -> checkForAppUpdate(false), 5000);
+        }
+    }
+
+    private void updateAutoUpdateButtonText() {
+        btnToggleAutoUpdate.setText(
+                autoUpdateEnabled ? "Automatic Updates: ON" : "Automatic Updates: OFF"
+        );
+    }
+
+    private void openSettings() {
+        settingsOverlay.setVisibility(View.VISIBLE);
+        btnToggleAutoUpdate.requestFocus();
+    }
+
+    private void closeSettings() {
+        settingsOverlay.setVisibility(View.GONE);
+        if (sidebarPanel.getVisibility() == View.VISIBLE) {
+            rvChannels.requestFocus();
+        }
+    }
+
+    private void checkForAppUpdate(boolean manual) {
+        if (!manual && !autoUpdateEnabled) return;
+        if (manual) {
+            tvUpdateStatus.setText("Checking for updates...");
+        }
+        executor.execute(() -> {
+            try {
+                ApiClient.VersionInfo info = ApiClient.fetchLatestVersion();
+                if (info.versionCode > CURRENT_VERSION_CODE && !info.androidApkUrl.isEmpty()) {
+                    mainHandler.post(() -> {
+                        tvUpdateStatus.setText("Downloading Smart KS v" + info.version + "...");
+                        Toast.makeText(this, "Downloading Smart KS v" + info.version + "...", Toast.LENGTH_LONG).show();
+                    });
+                    File apkFile = new File(getCacheDir(), "smartks-update.apk");
+                    ApiClient.downloadFile(info.androidApkUrl, apkFile);
+                    mainHandler.post(() -> {
+                        tvUpdateStatus.setText("Installing Smart KS v" + info.version + "...");
+                        launchApkInstaller(apkFile);
+                    });
+                } else if (manual) {
+                    mainHandler.post(() ->
+                            tvUpdateStatus.setText("Smart KS v" + CURRENT_VERSION_NAME + " is up to date."));
+                }
+            } catch (Exception e) {
+                if (manual) {
+                    mainHandler.post(() ->
+                            tvUpdateStatus.setText("Update check failed: " + e.getMessage()));
+                }
+            }
+        });
+    }
+
+    private void launchApkInstaller(File apkFile) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            Uri uri;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } else {
+                uri = Uri.fromFile(apkFile);
+            }
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            tvUpdateStatus.setText("Allow install unknown apps for Smart KS to finish update.");
+        }
     }
 
     @SuppressLint("HardwareIds")
@@ -161,7 +286,6 @@ public final class MainActivity extends AppCompatActivity {
 
     @OptIn(markerClass = UnstableApi.class)
     private void initPlayer() {
-        // Ultra-lightweight buffer tuning for 1GB RAM Android Boxes
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(5000, 15000, 1500, 3000)
                 .setPrioritizeTimeOverSizeThresholds(true)
@@ -171,7 +295,7 @@ public final class MainActivity extends AppCompatActivity {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
-                .setUserAgent("SmartKS-Android/1.1");
+                .setUserAgent("SmartKS-Android/1.2");
 
         player = new ExoPlayer.Builder(this)
                 .setLoadControl(loadControl)
@@ -318,7 +442,7 @@ public final class MainActivity extends AppCompatActivity {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
-                .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.1" : ch.userAgent);
+                .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.2" : ch.userAgent);
 
         if (!ch.referer.isEmpty()) {
             Map<String, String> headers = new HashMap<>();
@@ -351,21 +475,22 @@ public final class MainActivity extends AppCompatActivity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        // Key 0 -> Reload playlist (SIPTV standard)
+        if (settingsOverlay.getVisibility() == View.VISIBLE) {
+            if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_MENU) {
+                closeSettings();
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
+        }
+
         if (keyCode == KeyEvent.KEYCODE_0) {
             Toast.makeText(this, "Reloading playlist...", Toast.LENGTH_SHORT).show();
             checkServerPlaylist(true);
             return true;
         }
 
-        // Menu / Info -> Toggle MAC Pairing Screen
-        if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_INFO) {
-            if (pairingScreen.getVisibility() == View.VISIBLE && !allChannels.isEmpty()) {
-                pairingScreen.setVisibility(View.GONE);
-            } else {
-                pairingScreen.setVisibility(View.VISIBLE);
-                sidebarPanel.setVisibility(View.GONE);
-            }
+        if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_INFO || keyCode == KeyEvent.KEYCODE_SETTINGS) {
+            openSettings();
             return true;
         }
 
@@ -375,7 +500,6 @@ public final class MainActivity extends AppCompatActivity {
 
         boolean sidebarVisible = sidebarPanel.getVisibility() == View.VISIBLE;
 
-        // Left / Right switches categories while sidebar is open
         if (sidebarVisible && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
             if (!groups.isEmpty()) {
                 int delta = (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) ? 1 : -1;
@@ -385,7 +509,6 @@ public final class MainActivity extends AppCompatActivity {
             return true;
         }
 
-        // Instant channel zapping when fullscreen
         if (!sidebarVisible && !filteredChannels.isEmpty()) {
             if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_CHANNEL_UP || keyCode == KeyEvent.KEYCODE_PAGE_UP) {
                 int prev = (currentChannelIdx - 1 + filteredChannels.size()) % filteredChannels.size();

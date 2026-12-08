@@ -1,7 +1,7 @@
 {
   "name": "smart-ks-desktop",
   "productName": "Smart KS",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "Smart KS — Minimalist Multi-Platform Media Player for macOS and Windows",
   "main": "main.js",
   "author": "Smart KS",
@@ -18,12 +18,14 @@
   "build": {
     "appId": "app.smartks.desktop",
     "productName": "Smart KS",
+    "afterPack": "./scripts/afterPack.js",
     "directories": {
       "buildResources": "build",
       "output": "dist"
     },
     "files": [
       "main.js",
+      "preload.js",
       "offline.html",
       "build/icon.png"
     ],
@@ -31,6 +33,7 @@
       "category": "public.app-category.entertainment",
       "icon": "build/icon.png",
       "identity": null,
+      "hardenedRuntime": false,
       "artifactName": "Smart-KS-macOS-${arch}.${ext}",
       "target": [
         {

@@ -3,6 +3,8 @@ package app.smartks.tv;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -14,8 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Lightweight zero-dependency HTTP client for Smart KS cloud APIs.
- * Keeps APK tiny and RAM usage minimal on older 1GB Android Boxes.
+ * Lightweight zero-dependency HTTP client for Smart KS cloud APIs & APK Auto-Updater.
  */
 public final class ApiClient {
     public static final String BASE_URL = "https://smart-ks-b7us.vercel.app";
@@ -30,6 +31,18 @@ public final class ApiClient {
         }
     }
 
+    public static final class VersionInfo {
+        public final String version;
+        public final int versionCode;
+        public final String androidApkUrl;
+
+        public VersionInfo(String version, int versionCode, String androidApkUrl) {
+            this.version = version;
+            this.versionCode = versionCode;
+            this.androidApkUrl = androidApkUrl;
+        }
+    }
+
     public static JSONObject registerDevice(String mac) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("mac", mac);
@@ -39,6 +52,52 @@ public final class ApiClient {
     public static JSONObject getDeviceStatus(String mac) throws Exception {
         String encoded = URLEncoder.encode(mac, "UTF-8");
         return requestJson("GET", BASE_URL + "/api/pair?mac=" + encoded, null);
+    }
+
+    public static VersionInfo fetchLatestVersion() throws Exception {
+        JSONObject res = requestJson("GET", BASE_URL + "/api/version", null);
+        JSONObject downloads = res.optJSONObject("downloads");
+        String apkUrl = downloads != null ? downloads.optString("android", "") : "";
+        return new VersionInfo(
+                res.optString("version", "1.2.0"),
+                res.optInt("versionCode", 10200),
+                apkUrl
+        );
+    }
+
+    public static File downloadFile(String urlStr, File destFile) throws Exception {
+        String current = urlStr;
+        for (int hops = 0; hops < 5; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.2");
+            int code = conn.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) throw new Exception("Empty redirect");
+                current = loc;
+                continue;
+            }
+            if (code != 200) {
+                conn.disconnect();
+                throw new Exception("Download HTTP " + code);
+            }
+            try (InputStream is = conn.getInputStream();
+                 FileOutputStream fos = new FileOutputStream(destFile)) {
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) != -1) {
+                    fos.write(buf, 0, n);
+                }
+            } finally {
+                conn.disconnect();
+            }
+            return destFile;
+        }
+        throw new Exception("Too many redirects");
     }
 
     public static PlaylistResult fetchParsedPlaylist(JSONObject playlistConfig) throws Exception {
@@ -88,7 +147,7 @@ public final class ApiClient {
             conn.setConnectTimeout(12000);
             conn.setReadTimeout(25000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.1");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.2");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

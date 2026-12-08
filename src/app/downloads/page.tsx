@@ -217,7 +217,15 @@ export default function DownloadsPage() {
                 </div>
                 <p className="mt-4 text-[13px] leading-relaxed text-zinc-400">
                   Native standalone Mac app with hardware-accelerated playback, custom Smart KS
-                  icon, and persistent MAC pairing.
+                  icon, automatic updates (configurable in Settings), and persistent MAC pairing.
+                </p>
+                <p className="mt-2.5 text-[11px] leading-relaxed text-zinc-500">
+                  First launch on macOS: drag to Applications. If Gatekeeper shows an unverified
+                  developer warning, run{" "}
+                  <code className="text-zinc-300 select-all">
+                    xattr -cr &quot;/Applications/Smart KS.app&quot;
+                  </code>{" "}
+                  in Terminal once.
                 </p>
               </div>
 

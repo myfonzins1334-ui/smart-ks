@@ -17,12 +17,38 @@ import {
   Zap,
   ChevronLeft,
   ChevronRight,
+  Settings,
+  X,
+  Download,
+  Check,
 } from "lucide-react";
 
 const FAVORITES_KEY = "smartks_favorites";
 const MAC_KEY = "smartks_mac_address";
 const LITE_KEY = "smartks_lite_mode";
+const AUTO_UPDATE_KEY = "smartks_auto_update";
+const WEB_VERSION = "1.2.0";
 const PAGE_SIZE = 60;
+
+interface DesktopBridge {
+  version: string;
+  platform: string;
+  getAutoUpdate: () => Promise<boolean>;
+  setAutoUpdate: (enabled: boolean) => Promise<boolean>;
+  checkForUpdate: () => Promise<{
+    hasUpdate: boolean;
+    currentVersion: string;
+    latestVersion: string;
+    downloadUrl: string | null;
+  }>;
+  installUpdate: (downloadUrl: string) => Promise<boolean>;
+}
+
+declare global {
+  interface Window {
+    smartKsDesktop?: DesktopBridge;
+  }
+}
 
 export default function TVPlayerPage() {
   const [macAddress, setMacAddress] = useState<string>("");
@@ -37,6 +63,12 @@ export default function TVPlayerPage() {
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [liteMode, setLiteMode] = useState(false);
+  const [autoUpdate, setAutoUpdate] = useState(true);
+  const [showSettings, setShowSettings] = useState(false);
+  const [appVersion, setAppVersion] = useState(WEB_VERSION);
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [pendingUpdateUrl, setPendingUpdateUrl] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showMacOverlay, setShowMacOverlay] = useState(false);
@@ -115,6 +147,18 @@ export default function TVPlayerPage() {
             "deviceMemory" in navigator &&
             Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) <= 2;
           setLiteMode(savedLite ? savedLite === "1" : lowMemDevice);
+
+          const savedAuto = localStorage.getItem(AUTO_UPDATE_KEY);
+          if (savedAuto !== null) {
+            setAutoUpdate(savedAuto !== "0");
+          }
+          if (window.smartKsDesktop) {
+            setAppVersion(window.smartKsDesktop.version);
+            window.smartKsDesktop
+              .getAutoUpdate()
+              .then((enabled) => setAutoUpdate(enabled))
+              .catch(() => {});
+          }
         } catch {
           // ignore
         }
@@ -139,6 +183,25 @@ export default function TVPlayerPage() {
     return () => clearInterval(interval);
   }, [macAddress, playlists.length, refreshFromServer]);
 
+  // Automatic Web/TV version check when Auto-Update is enabled
+  useEffect(() => {
+    if (!autoUpdate) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch("/api/version");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.version && data.version !== WEB_VERSION && !window.smartKsDesktop) {
+          // Smoothly reload Web/Smart TV app to pick up new version when Auto-Update is ON
+          window.location.reload();
+        }
+      } catch {
+        // ignore
+      }
+    }, 30 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [autoUpdate]);
+
   const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return channels.filter((ch) => {
@@ -160,13 +223,19 @@ export default function TVPlayerPage() {
     return filteredChannels.slice(start, start + PAGE_SIZE);
   }, [filteredChannels, safePage]);
 
-  // Universal Smart TV Remote & Keyboard Handler (Samsung Tizen, LG webOS, Android TV, Hisense, Philips, PC)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (document.activeElement?.tagName === "INPUT") return;
       const kc = e.keyCode;
 
-      // Key "0" -> Reload playlist (SIPTV standard)
+      if (showSettings) {
+        if (e.key === "Escape" || kc === 10009 || kc === 461) {
+          e.preventDefault();
+          setShowSettings(false);
+        }
+        return;
+      }
+
       if (e.key === "0" || kc === 48) {
         if (macAddress) {
           e.preventDefault();
@@ -175,7 +244,6 @@ export default function TVPlayerPage() {
         return;
       }
 
-      // Back / Return key on Samsung (10009), LG (461), Android/Browser (Escape/Backspace)
       if (kc === 10009 || kc === 461 || e.key === "Escape") {
         if (channels.length > 0) {
           e.preventDefault();
@@ -195,14 +263,12 @@ export default function TVPlayerPage() {
         ? filteredChannels.findIndex((c) => c.id === selectedChannel.id)
         : 0;
 
-      // Channel Down / ArrowDown (Samsung 428, LG 34, Android 167)
       if (e.key === "ArrowDown" || kc === 428 || kc === 34 || kc === 167) {
         e.preventDefault();
         const nextIdx = (idx + 1) % filteredChannels.length;
         setSelectedChannel(filteredChannels[nextIdx]);
         setPage(Math.floor(nextIdx / PAGE_SIZE));
       } else if (e.key === "ArrowUp" || kc === 427 || kc === 33 || kc === 166) {
-        // Channel Up / ArrowUp (Samsung 427, LG 33, Android 166)
         e.preventDefault();
         const prevIdx = (idx - 1 + filteredChannels.length) % filteredChannels.length;
         setSelectedChannel(filteredChannels[prevIdx]);
@@ -211,7 +277,7 @@ export default function TVPlayerPage() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filteredChannels, selectedChannel, macAddress, channels.length, refreshFromServer]);
+  }, [filteredChannels, selectedChannel, macAddress, channels.length, showSettings, refreshFromServer]);
 
   function toggleFavorite(url: string) {
     const next = favorites.includes(url)
@@ -235,6 +301,55 @@ export default function TVPlayerPage() {
     }
   }
 
+  async function toggleAutoUpdate() {
+    const next = !autoUpdate;
+    setAutoUpdate(next);
+    try {
+      localStorage.setItem(AUTO_UPDATE_KEY, next ? "1" : "0");
+      if (window.smartKsDesktop) {
+        await window.smartKsDesktop.setAutoUpdate(next);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleCheckUpdates() {
+    setCheckingUpdate(true);
+    setUpdateStatus(null);
+    setPendingUpdateUrl(null);
+    try {
+      if (window.smartKsDesktop) {
+        const res = await window.smartKsDesktop.checkForUpdate();
+        if (res.hasUpdate && res.downloadUrl) {
+          setUpdateStatus(`Update available: v${res.latestVersion} (installed: v${res.currentVersion})`);
+          setPendingUpdateUrl(res.downloadUrl);
+        } else {
+          setUpdateStatus(`Smart KS v${res.currentVersion} is up to date.`);
+        }
+      } else {
+        const res = await fetch("/api/version");
+        const data = await res.json();
+        if (data.version && data.version !== WEB_VERSION) {
+          setUpdateStatus(`New version v${data.version} available. Refresh to update.`);
+        } else {
+          setUpdateStatus(`Smart KS v${WEB_VERSION} is up to date.`);
+        }
+      }
+    } catch {
+      setUpdateStatus("Could not reach update server.");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
+  async function handleInstallDesktopUpdate() {
+    if (!pendingUpdateUrl || !window.smartKsDesktop) return;
+    setUpdateStatus("Downloading update installer...");
+    await window.smartKsDesktop.installUpdate(pendingUpdateUrl);
+    setUpdateStatus("Installer downloaded and opened.");
+  }
+
   async function loadPublicDemo() {
     await loadPlaylist({
       id: "demo",
@@ -247,10 +362,118 @@ export default function TVPlayerPage() {
 
   const myListUrl = `${origin}/mylist?mac=${encodeURIComponent(macAddress)}`;
 
+  const settingsModal = showSettings ? (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+      <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-[#0A0A0D] p-6 shadow-2xl space-y-5">
+        <div className="flex items-center justify-between border-b border-white/[0.07] pb-4">
+          <div>
+            <h2 className="text-[16px] font-semibold text-white">Settings</h2>
+            <p className="text-[12px] text-zinc-500 font-mono">Smart KS v{appVersion}</p>
+          </div>
+          <button
+            onClick={() => setShowSettings(false)}
+            className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.06] hover:text-white transition"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Auto-Update Toggle */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#050507] p-4">
+          <div>
+            <div className="text-[13px] font-medium text-white">Automatic Updates</div>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Automatically download and apply new Smart KS versions when released.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={toggleAutoUpdate}
+            role="switch"
+            aria-checked={autoUpdate}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+              autoUpdate ? "bg-white" : "bg-zinc-800"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full transition ${
+                autoUpdate ? "translate-x-6 bg-black" : "translate-x-1 bg-zinc-400"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Low-RAM Lite Mode Toggle */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#050507] p-4">
+          <div>
+            <div className="text-[13px] font-medium text-white">Low-RAM Lite Mode</div>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Hides channel logos for faster performance on older TVs and 1GB RAM boxes.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={toggleLiteMode}
+            role="switch"
+            aria-checked={liteMode}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+              liteMode ? "bg-white" : "bg-zinc-800"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full transition ${
+                liteMode ? "translate-x-6 bg-black" : "translate-x-1 bg-zinc-400"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Device MAC & Manual Update Check */}
+        <div className="rounded-xl border border-white/[0.08] bg-[#050507] p-4 space-y-3">
+          <div className="flex items-center justify-between text-[12px]">
+            <span className="text-zinc-400">Device MAC</span>
+            <span className="font-mono text-zinc-200">{macAddress || "--"}</span>
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            <button
+              type="button"
+              onClick={handleCheckUpdates}
+              disabled={checkingUpdate}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.04] px-3 py-2 text-[12px] font-medium text-zinc-100 hover:bg-white/[0.08] transition disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+              {checkingUpdate ? "Checking..." : "Check for Updates"}
+            </button>
+
+            {pendingUpdateUrl && (
+              <button
+                type="button"
+                onClick={handleInstallDesktopUpdate}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-[12px] font-medium text-black hover:bg-zinc-200 transition"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Install Update
+              </button>
+            )}
+          </div>
+
+          {updateStatus && (
+            <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+              <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span>{updateStatus}</span>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // Minimalist MAC Pairing Screen
   if (channels.length === 0 || showMacOverlay) {
     return (
       <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col">
+        {settingsModal}
         <header className="flex h-16 items-center justify-between border-b border-white/[0.07] px-6">
           <div className="flex items-center gap-3">
             <Link
@@ -262,14 +485,23 @@ export default function TVPlayerPage() {
             </Link>
             <Logo size={26} />
           </div>
-          {channels.length > 0 && (
+          <div className="flex items-center gap-2">
             <button
-              onClick={() => setShowMacOverlay(false)}
-              className="rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-white/[0.1] transition"
+              onClick={() => setShowSettings(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[12px] font-medium text-zinc-300 hover:text-white transition"
             >
-              Return to Player
+              <Settings className="h-3.5 w-3.5" />
+              Settings
             </button>
-          )}
+            {channels.length > 0 && (
+              <button
+                onClick={() => setShowMacOverlay(false)}
+                className="rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-white/[0.1] transition"
+              >
+                Return to Player
+              </button>
+            )}
+          </div>
         </header>
 
         <main className="mx-auto flex w-full max-w-3xl flex-1 items-center justify-center p-6">
@@ -334,6 +566,7 @@ export default function TVPlayerPage() {
 
   return (
     <div className="flex h-screen flex-col bg-[#050507] text-zinc-100 overflow-hidden">
+      {settingsModal}
       {/* Minimal Top Bar */}
       <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] bg-[#050507] px-4">
         <div className="flex items-center gap-2.5">
@@ -392,7 +625,7 @@ export default function TVPlayerPage() {
                 setPage(0);
               }}
               placeholder="Search..."
-              className="w-32 sm:w-48 rounded-lg border border-white/[0.08] bg-[#0A0A0D] pl-8 pr-3 py-1.5 text-[12px] text-white placeholder:text-zinc-500 focus:border-white/25 focus:outline-none"
+              className="w-28 sm:w-44 rounded-lg border border-white/[0.08] bg-[#0A0A0D] pl-8 pr-3 py-1.5 text-[12px] text-white placeholder:text-zinc-500 focus:border-white/25 focus:outline-none"
             />
           </div>
 
@@ -403,10 +636,18 @@ export default function TVPlayerPage() {
                 ? "border-white/30 bg-white text-black"
                 : "border-white/[0.08] bg-[#0A0A0D] text-zinc-400 hover:text-white"
             }`}
-            title="Low-RAM Fast Mode (disables logos for older TVs)"
+            title="Low-RAM Fast Mode"
           >
             <Zap className="h-3 w-3" />
             <span className="hidden lg:inline">Lite</span>
+          </button>
+
+          <button
+            onClick={() => setShowSettings(true)}
+            className="rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1.5 text-zinc-400 hover:text-white transition"
+            title="Settings & Auto-Update"
+          >
+            <Settings className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -419,7 +660,7 @@ export default function TVPlayerPage() {
 
           <button
             onClick={() => setShowMacOverlay(true)}
-            className="rounded-lg border border-white/[0.08] bg-[#0A0A0D] px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 hover:border-white/20 hover:text-white transition"
+            className="hidden sm:inline-flex rounded-lg border border-white/[0.08] bg-[#0A0A0D] px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 hover:border-white/20 hover:text-white transition"
             title="Device MAC Address"
           >
             {macAddress}
@@ -510,7 +751,6 @@ export default function TVPlayerPage() {
               )}
             </div>
 
-            {/* Pagination Footer for Low-RAM Devices */}
             <div className="border-t border-white/[0.07] px-3 py-2 text-[10px] font-mono text-zinc-500 flex items-center justify-between">
               <span>
                 {filteredChannels.length} · {playlistFormat.toUpperCase()}
