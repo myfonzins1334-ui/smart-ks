@@ -34,7 +34,7 @@
       "artifactName": "Smart-KS-macOS-${arch}.${ext}",
       "target": [
         {
-          "target": "dmg",
+          "target": "zip",
           "arch": [
             "arm64",
             "x64"
