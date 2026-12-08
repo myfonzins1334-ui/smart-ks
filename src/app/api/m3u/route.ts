@@ -72,9 +72,9 @@ async function fetchPlaylistWithFallback(targetUrl: string): Promise<string> {
     }
   }
 
-  if (lastStatus === 511 || lastStatus === 512) {
+  if (lastStatus === 511 || lastStatus === 512 || lastStatus === 513) {
     throw new Error(
-      `Upstream playlist returned HTTP ${lastStatus} (provider CDN proxy shield rejected cloud IP or credentials/params — try Smart KS Desktop or Android app).`
+      `Upstream playlist returned HTTP ${lastStatus} (provider CDN proxy shield rejected cloud IP, credentials, or rate limit — try Smart KS Desktop or Android app).`
     );
   }
   throw new Error(`Upstream playlist returned HTTP ${lastStatus || 502}.`);
@@ -111,7 +111,7 @@ export async function POST(req: NextRequest) {
           }
         } catch (upErr) {
           const msg = upErr instanceof Error ? upErr.message : "";
-          if (/\bHTTP\s+(401|403|458|459|511|512)\b/.test(msg)) {
+          if (/\bHTTP\s+(401|403|458|459|511|512|513)\b/.test(msg)) {
             throw upErr;
           }
           // Fall back to original URL only on non-auth/lock errors

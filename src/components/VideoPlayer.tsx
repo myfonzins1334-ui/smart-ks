@@ -493,7 +493,7 @@ export function VideoPlayer({
           if (code >= 400) {
             lastHttpErrorCode = code;
           } else if (typeof errDetail === "string") {
-            const m = errDetail.match(/\b(401|403|404|405|458|459|511|512|551)\b/);
+            const m = errDetail.match(/\b(401|403|404|405|458|459|511|512|513|551)\b/);
             if (m) lastHttpErrorCode = Number(m[1]);
           } else if (typeof errType === "string" && /NetworkError/i.test(errType)) {
             lastHttpErrorCode = lastHttpErrorCode || 0;
@@ -541,7 +541,7 @@ export function VideoPlayer({
         const isHttpTarget = url.toLowerCase().startsWith("http://");
         const isWebBrowser = typeof window !== "undefined" && !window.smartKsDesktop;
         let errorMsg: string;
-        if (lastHttpErrorCode === 511 || lastHttpErrorCode === 512) {
+        if (lastHttpErrorCode === 511 || lastHttpErrorCode === 512 || lastHttpErrorCode === 513) {
           errorMsg = isWebBrowser && isHttpTarget
             ? `Provider blocked stream (HTTP ${lastHttpErrorCode}: CDN proxy shield, invalid/expired credentials, or cloud IP block). Open Smart KS Desktop / Android app from your Home IP and verify credentials.`
             : `Provider rejected stream (HTTP ${lastHttpErrorCode}: invalid/expired credentials, unsupported stream URL format, or panel IP/connection lock). Verify credentials or close other active devices.`;
@@ -599,8 +599,8 @@ export function VideoPlayer({
         const isTransientZapLock = lastHttpErrorCode === 458 && attempt === 0;
         const isHardReject =
           !isTransientZapLock &&
-          [401, 403, 404, 405, 458, 459, 511, 512, 551].includes(lastHttpErrorCode);
-        if (!isTransientZapLock && [401, 403, 458, 459, 511].includes(lastHttpErrorCode)) {
+          [401, 403, 404, 405, 458, 459, 511, 512, 513, 551].includes(lastHttpErrorCode);
+        if (!isTransientZapLock && [401, 403, 458, 459, 511, 513].includes(lastHttpErrorCode)) {
           lockedHosts.add(getHostKey(rawTarget));
         }
         const maxRetries = isTransientZapLock ? 1 : isHardReject ? 0 : 2;

@@ -190,9 +190,9 @@ export default function TVPlayerPage() {
             }
           } catch (directErr) {
             const errMsg = directErr instanceof Error ? directErr.message : String(directErr || "");
-            if (/\bHTTP\s+(401|403|404|405|458|459|511|512)\b/i.test(errMsg)) {
+            if (/\bHTTP\s+(401|403|404|405|458|459|511|512|513)\b/i.test(errMsg)) {
               setLoadError(
-                /\b(458|459|511|512)\b/.test(errMsg)
+                /\b(458|459|511|512|513)\b/.test(errMsg)
                   ? `Provider blocked/rejected connection (${errMsg}). Check credentials/M3U URL parameters or close active streams on other apps/IPs.`
                   : `Provider rejected playlist (${errMsg}). Check credentials or expiration.`
               );
@@ -1407,7 +1407,7 @@ export default function TVPlayerPage() {
               {loadError && (
                 <div className="rounded-xl border border-rose-500/25 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] text-rose-300 space-y-2">
                   <div>{loadError}</div>
-                  {!isAppMode && /(511|512|458|459|proxy)/i.test(loadError) && (
+                  {!isAppMode && /(511|512|513|458|459|proxy)/i.test(loadError) && (
                     <Link
                       href="/downloads"
                       className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 transition"
