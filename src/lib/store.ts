@@ -21,14 +21,26 @@ globalForStore.__smartKsCodeIndex = codeIndex;
 globalForStore.__smartKsMacIndex = macIndex;
 
 function getRedisConfig(): { url: string; token: string } | null {
-  const url =
-    process.env.UPSTASH_REDIS_REST_URL ||
-    process.env.KV_REST_API_URL ||
-    process.env.REDIS_REST_URL;
-  const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN ||
-    process.env.KV_REST_API_TOKEN ||
-    process.env.REDIS_REST_TOKEN;
+  const env = process.env;
+  let url =
+    env["UPSTASH_REDIS_REST_URL"] ||
+    env["KV_REST_API_URL"] ||
+    env["REDIS_REST_URL"];
+  let token =
+    env["UPSTASH_REDIS_REST_TOKEN"] ||
+    env["KV_REST_API_TOKEN"] ||
+    env["REDIS_REST_TOKEN"];
+
+  if (!url || !token) {
+    for (const key of Object.keys(env)) {
+      if (!url && /REST_API_URL$|REDIS_REST_URL$/i.test(key) && env[key]) {
+        url = env[key];
+      }
+      if (!token && /REST_API_TOKEN$|REDIS_REST_TOKEN$/i.test(key) && !/READ_ONLY/i.test(key) && env[key]) {
+        token = env[key];
+      }
+    }
+  }
   if (url && token) {
     return { url: url.replace(/\/+$/, ""), token };
   }
