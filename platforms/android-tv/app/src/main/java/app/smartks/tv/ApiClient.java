@@ -66,8 +66,8 @@ public final class ApiClient {
         String apkUrl = downloads != null ? downloads.optString("android", "") : "";
         String notes = res.optString("notes", "Ultra-low latency streaming & performance improvements.");
         return new VersionInfo(
-                res.optString("version", "1.8.0"),
-                res.optInt("versionCode", 10800),
+                res.optString("version", "2.0.0"),
+                res.optInt("versionCode", 20000),
                 apkUrl,
                 notes
         );
@@ -80,7 +80,7 @@ public final class ApiClient {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(25000);
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.8");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -133,9 +133,62 @@ public final class ApiClient {
         return parsePlaylistJson(res);
     }
 
+    /**
+     * Direct Home-IP Playlist Fetcher (Smart-IPTV-grade architecture):
+     * Downloads and streams-parses M3U / M3U_PLUS / Xtream directly from the TV's own IP
+     * so providers never see a datacenter/cloud IP mismatch. Falls back to cloud /api/m3u only if needed.
+     */
     public static PlaylistResult fetchParsedPlaylist(JSONObject playlistConfig) throws Exception {
+        String sourceType = playlistConfig.optString("sourceType", "m3u_url");
+
+        // 1. Direct M3U text stored inline
+        if ("m3u_text".equals(sourceType)) {
+            String text = playlistConfig.optString("m3uText", "");
+            if (!text.trim().isEmpty()) {
+                return M3uParser.parseString(text, 25000);
+            }
+        }
+
+        // 2. Build direct M3U / Xtream URL and fetch directly from the TV/Box's own home IP
+        String directUrl = "";
+        if ("xtream".equals(sourceType)) {
+            String host = playlistConfig.optString("xtreamHost", "").trim().replaceAll("/+$", "");
+            String user = playlistConfig.optString("xtreamUser", "").trim();
+            String pass = playlistConfig.optString("xtreamPass", "").trim();
+            if (!host.isEmpty() && !user.isEmpty()) {
+                if (!host.toLowerCase().startsWith("http://") && !host.toLowerCase().startsWith("https://")) {
+                    host = "http://" + host;
+                }
+                directUrl = host + "/get.php?username=" + URLEncoder.encode(user, "UTF-8")
+                        + "&password=" + URLEncoder.encode(pass, "UTF-8")
+                        + "&type=m3u_plus&output=m3u8";
+            }
+        } else {
+            directUrl = playlistConfig.optString("m3uUrl", "").trim();
+        }
+
+        if (directUrl.toLowerCase().startsWith("http://") || directUrl.toLowerCase().startsWith("https://")) {
+            // Auto-upgrade Xtream get.php?...&type=m3u -> type=m3u_plus for full categories & logos
+            String upgraded = upgradeM3uToPlus(directUrl);
+            if (upgraded != null) {
+                try {
+                    PlaylistResult res = fetchAndParseDirectM3u(upgraded);
+                    if (!res.channels.isEmpty()) return res;
+                } catch (Exception ignored) {
+                    // Fall through to original URL
+                }
+            }
+            try {
+                PlaylistResult res = fetchAndParseDirectM3u(directUrl);
+                if (!res.channels.isEmpty()) return res;
+            } catch (Exception ignored) {
+                // Fall back to cloud parser below
+            }
+        }
+
+        // 3. Cloud fallback (/api/m3u)
         JSONObject body = new JSONObject();
-        body.put("sourceType", playlistConfig.optString("sourceType", "m3u_url"));
+        body.put("sourceType", sourceType);
         if (playlistConfig.has("m3uUrl")) body.put("m3uUrl", playlistConfig.optString("m3uUrl"));
         if (playlistConfig.has("m3uText")) body.put("m3uText", playlistConfig.optString("m3uText"));
         if (playlistConfig.has("xtreamHost")) body.put("xtreamHost", playlistConfig.optString("xtreamHost"));
@@ -145,6 +198,50 @@ public final class ApiClient {
 
         JSONObject res = requestJson("POST", BASE_URL + "/api/m3u", body.toString());
         return parsePlaylistJson(res);
+    }
+
+    private static String upgradeM3uToPlus(String rawUrl) {
+        String lower = rawUrl.toLowerCase();
+        if (!lower.contains("get.php")) return null;
+        if (lower.contains("type=m3u_plus")) return null;
+        if (lower.contains("type=m3u&")) {
+            return rawUrl.replaceFirst("(?i)type=m3u&", "type=m3u_plus&");
+        }
+        if (lower.endsWith("type=m3u")) {
+            return rawUrl.substring(0, rawUrl.length() - 8) + "type=m3u_plus";
+        }
+        return null;
+    }
+
+    private static PlaylistResult fetchAndParseDirectM3u(String urlStr) throws Exception {
+        String current = urlStr;
+        for (int hops = 0; hops < 6; hops++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(25000);
+            conn.setRequestProperty("User-Agent", "IPTVSmartersPro");
+            conn.setRequestProperty("Accept", "*/*");
+            int code = conn.getResponseCode();
+            if (code >= 300 && code < 400) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) throw new Exception("Empty redirect");
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            if (code != 200) {
+                conn.disconnect();
+                throw new Exception("Direct M3U HTTP " + code);
+            }
+            try (BufferedReader br = new BufferedReader(
+                    new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8), 32768)) {
+                return M3uParser.parse(br, 25000);
+            } finally {
+                conn.disconnect();
+            }
+        }
+        throw new Exception("Too many redirects");
     }
 
     private static PlaylistResult parsePlaylistJson(JSONObject res) throws Exception {
@@ -193,7 +290,7 @@ public final class ApiClient {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.8");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

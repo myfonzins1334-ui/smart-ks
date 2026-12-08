@@ -5,6 +5,8 @@ import Hls from "hls.js";
 import { AlertCircle, Maximize2, SkipForward, Volume2, VolumeX } from "lucide-react";
 
 export type QualityMode = "efficient" | "saver" | "max";
+export type StreamFormatMode = "auto" | "hls" | "ts";
+export type AspectMode = "fit" | "fill" | "zoom";
 
 interface VideoPlayerProps {
   url: string;
@@ -14,8 +16,32 @@ interface VideoPlayerProps {
   userAgent?: string;
   referer?: string;
   qualityMode?: QualityMode;
+  streamFormat?: StreamFormatMode;
+  aspectMode?: AspectMode;
   autoSkipBroken?: boolean;
   onNextChannel?: () => void;
+}
+
+function rewriteXtreamFormat(rawUrl: string, format: StreamFormatMode): string {
+  if (format === "auto" || !rawUrl) return rawUrl;
+  try {
+    const u = new URL(rawUrl);
+    const mLive = u.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.(ts|m3u8))?$/i);
+    if (mLive) {
+      return format === "hls"
+        ? `${u.origin}/live/${mLive[1]}/${mLive[2]}/${mLive[3]}.m3u8`
+        : `${u.origin}/live/${mLive[1]}/${mLive[2]}/${mLive[3]}.ts`;
+    }
+    const mRoot = u.pathname.match(/^\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
+    if (mRoot && !["live", "movie", "series"].includes(mRoot[1].toLowerCase())) {
+      return format === "hls"
+        ? `${u.origin}/live/${mRoot[1]}/${mRoot[2]}/${mRoot[3]}.m3u8`
+        : `${u.origin}/${mRoot[1]}/${mRoot[2]}/${mRoot[3]}`;
+    }
+  } catch {
+    // ignore
+  }
+  return rawUrl;
 }
 
 interface MpegtsPlayerLike {
@@ -144,6 +170,8 @@ export function VideoPlayer({
   userAgent,
   referer,
   qualityMode = "efficient",
+  streamFormat = "auto",
+  aspectMode = "fit",
   autoSkipBroken = false,
   onNextChannel,
 }: VideoPlayerProps) {
@@ -158,9 +186,10 @@ export function VideoPlayer({
   const [muted, setMuted] = useState(false);
 
   const candidates = useMemo(() => {
-    const list = [url, ...(backupUrls ?? [])].filter(Boolean);
+    const primary = rewriteXtreamFormat(url, streamFormat);
+    const list = [primary, url, ...(backupUrls ?? [])].filter(Boolean);
     return Array.from(new Set(list));
-  }, [url, backupUrls]);
+  }, [url, backupUrls, streamFormat]);
 
   const activeError = statusForUrl.key === url ? statusForUrl.error : null;
   const activeNotice = statusForUrl.key === url ? statusForUrl.notice : null;
@@ -481,6 +510,13 @@ export function VideoPlayer({
     setMuted(videoRef.current.muted);
   }
 
+  const videoObjectClass =
+    aspectMode === "fill"
+      ? "object-fill"
+      : aspectMode === "zoom"
+        ? "object-cover"
+        : "object-contain";
+
   return (
     <div
       ref={containerRef}
@@ -491,7 +527,7 @@ export function VideoPlayer({
         controls
         playsInline
         preload="auto"
-        className="h-full w-full object-contain"
+        className={`h-full w-full ${videoObjectClass}`}
       />
 
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-5 py-4 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity duration-200">

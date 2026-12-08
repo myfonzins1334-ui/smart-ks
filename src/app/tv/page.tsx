@@ -3,8 +3,14 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
-import { VideoPlayer, type QualityMode } from "@/components/VideoPlayer";
+import {
+  VideoPlayer,
+  type AspectMode,
+  type QualityMode,
+  type StreamFormatMode,
+} from "@/components/VideoPlayer";
 import { Logo } from "@/components/Logo";
+import { buildXtreamM3UUrl, parseM3UText } from "@/lib/m3u";
 import { PUBLIC_PACKS } from "@/lib/publicPacks";
 import { Channel, ContentKind, PlaylistConfig } from "@/lib/types";
 import {
@@ -31,7 +37,9 @@ const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
 const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
-const WEB_VERSION = "1.8.1";
+const STREAM_FORMAT_KEY = "smartks_stream_format";
+const ASPECT_KEY = "smartks_aspect_mode";
+const WEB_VERSION = "2.0.0";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {
@@ -55,6 +63,7 @@ interface DesktopBridge {
   version: string;
   platform: string;
   proxyBaseUrl?: string;
+  fetchM3u?: (rawUrl: string) => Promise<string>;
   getAutoUpdate: () => Promise<boolean>;
   setAutoUpdate: (enabled: boolean) => Promise<boolean>;
   checkForUpdate: () => Promise<UpdateInfoPayload>;
@@ -96,6 +105,11 @@ export default function TVPlayerPage() {
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [autoSkipBroken, setAutoSkipBroken] = useState(true);
   const [qualityMode, setQualityMode] = useState<QualityMode>("efficient");
+  const [streamFormat, setStreamFormat] = useState<StreamFormatMode>("auto");
+  const [aspectMode, setAspectMode] = useState<AspectMode>("fit");
+  const [digitZapOsd, setDigitZapOsd] = useState<string>("");
+  const digitZapRef = useRef<string>("");
+  const digitZapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [appVersion, setAppVersion] = useState(WEB_VERSION);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
@@ -124,6 +138,41 @@ export default function TVPlayerPage() {
     setLoadError(null);
     setSourceMode("private");
     try {
+      // 1. Direct Home-IP fetch & local parse on Desktop (macOS / Windows) or inline M3U text:
+      // Keeps M3U download + live stream 100% on the user's single home IP (zero cloud IP mismatch!)
+      let parsedLocally: ReturnType<typeof parseM3UText> | null = null;
+      if (pl.sourceType === "m3u_text" && pl.m3uText?.trim()) {
+        parsedLocally = parseM3UText(pl.m3uText, 25000);
+      } else if (typeof window !== "undefined" && window.smartKsDesktop?.fetchM3u) {
+        const directUrl =
+          pl.sourceType === "xtream"
+            ? buildXtreamM3UUrl(pl.xtreamHost ?? "", pl.xtreamUser ?? "", pl.xtreamPass ?? "")
+            : pl.m3uUrl?.trim() ?? "";
+        if (/^https?:\/\//i.test(directUrl)) {
+          try {
+            const rawM3U = await window.smartKsDesktop.fetchM3u(directUrl);
+            if (rawM3U && (rawM3U.includes("#EXTM3U") || rawM3U.includes("#EXTINF"))) {
+              parsedLocally = parseM3UText(rawM3U, 25000);
+            }
+          } catch {
+            // Fall back smoothly to cloud /api/m3u below
+          }
+        }
+      }
+
+      if (parsedLocally && parsedLocally.channels.length > 0) {
+        setChannels(parsedLocally.channels);
+        setGroups(["All", ...parsedLocally.groups]);
+        setPlaylistFormat(parsedLocally.format || "m3u");
+        setSelectedGroup("All");
+        setActiveKind("all");
+        setPage(0);
+        setShowMacOverlay(false);
+        setSelectedChannel(parsedLocally.channels[0]);
+        return;
+      }
+
+      // 2. Web / Smart TV (or Desktop fallback) via /api/m3u
       const res = await fetch("/api/m3u", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -372,6 +421,14 @@ export default function TVPlayerPage() {
           if (savedQuality === "efficient" || savedQuality === "saver" || savedQuality === "max") {
             setQualityMode(savedQuality);
           }
+          const savedFormat = localStorage.getItem(STREAM_FORMAT_KEY);
+          if (savedFormat === "auto" || savedFormat === "hls" || savedFormat === "ts") {
+            setStreamFormat(savedFormat);
+          }
+          const savedAspect = localStorage.getItem(ASPECT_KEY);
+          if (savedAspect === "fit" || savedAspect === "fill" || savedAspect === "zoom") {
+            setAspectMode(savedAspect);
+          }
 
           if (window.smartKsDesktop) {
             setAppVersion(window.smartKsDesktop.version);
@@ -551,11 +608,32 @@ export default function TVPlayerPage() {
         return;
       }
 
-      if (e.key === "0" || kc === 48) {
+      if ((e.key === "0" || kc === 48) && digitZapRef.current === "") {
         if (macAddress) {
           e.preventDefault();
           void refreshFromServer(macAddress, true);
         }
+        return;
+      }
+
+      // Direct numeric channel zapping (1-9, plus 0 when typing multi-digit channel numbers)
+      if (/^[0-9]$/.test(e.key) && filteredChannels.length > 0) {
+        e.preventDefault();
+        if (digitZapRef.current.length < 5) {
+          digitZapRef.current += e.key;
+        }
+        setDigitZapOsd(`CH ${digitZapRef.current}`);
+        if (digitZapTimerRef.current) clearTimeout(digitZapTimerRef.current);
+        digitZapTimerRef.current = setTimeout(() => {
+          const num = parseInt(digitZapRef.current, 10);
+          digitZapRef.current = "";
+          setDigitZapOsd("");
+          if (!Number.isNaN(num) && num >= 1 && num <= filteredChannels.length) {
+            const targetIdx = num - 1;
+            setSelectedChannel(filteredChannels[targetIdx]);
+            setPage(Math.floor(targetIdx / PAGE_SIZE));
+          }
+        }, 1000);
         return;
       }
 
@@ -941,6 +1019,75 @@ export default function TVPlayerPage() {
                 {opt.label}
               </button>
             ))}
+          </div>
+        </div>
+
+        {/* Stream Format (Auto / HLS / MPEG-TS) & Screen Ratio (Fit / Fill / Zoom) */}
+        <div className="grid grid-cols-2 gap-2.5">
+          <div className="rounded-xl border border-white/[0.08] bg-[#050507] p-3 space-y-2">
+            <div className="text-[12px] font-medium text-white">Stream Format</div>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1">
+              {(
+                [
+                  { id: "auto", label: "Auto" },
+                  { id: "hls", label: "HLS" },
+                  { id: "ts", label: "TS" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setStreamFormat(opt.id);
+                    try {
+                      localStorage.setItem(STREAM_FORMAT_KEY, opt.id);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`rounded-md py-1 text-[11px] font-medium transition ${
+                    streamFormat === opt.id
+                      ? "bg-white text-black"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-white/[0.08] bg-[#050507] p-3 space-y-2">
+            <div className="text-[12px] font-medium text-white">Screen Ratio</div>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1">
+              {(
+                [
+                  { id: "fit", label: "Fit" },
+                  { id: "fill", label: "Fill" },
+                  { id: "zoom", label: "Zoom" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setAspectMode(opt.id);
+                    try {
+                      localStorage.setItem(ASPECT_KEY, opt.id);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className={`rounded-md py-1 text-[11px] font-medium transition ${
+                    aspectMode === opt.id
+                      ? "bg-white text-black"
+                      : "text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -1447,7 +1594,12 @@ export default function TVPlayerPage() {
           </aside>
         )}
 
-        <main className="flex-1 p-3 sm:p-4 bg-[#050507]">
+        <main className="relative flex-1 p-3 sm:p-4 bg-[#050507]">
+          {digitZapOsd && (
+            <div className="pointer-events-none absolute right-7 top-7 z-30 rounded-xl border border-white/20 bg-black/85 px-5 py-2.5 font-mono text-2xl font-semibold text-white shadow-2xl">
+              {digitZapOsd}
+            </div>
+          )}
           {selectedChannel ? (
             <VideoPlayer
               url={selectedChannel.url}
@@ -1457,6 +1609,8 @@ export default function TVPlayerPage() {
               userAgent={selectedChannel.userAgent}
               referer={selectedChannel.referer}
               qualityMode={qualityMode}
+              streamFormat={streamFormat}
+              aspectMode={aspectMode}
               autoSkipBroken={autoSkipBroken}
               onNextChannel={selectNextChannel}
             />

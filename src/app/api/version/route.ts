@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "1.8.1";
+const FALLBACK_VERSION = "2.0.0";
 const DEFAULT_NOTES =
-  "Auto M3U Plus categories & logos, separator filtering, Xtream HLS fallback, ultra-low latency & Update Now/Later alerts.";
+  "Direct home-IP M3U engine (zero cloud IP blocks), 4K/HEVC fallback, Auto/HLS/TS & Screen Ratio switchers, and 1-9 remote zapping.";
 
 interface GitHubAsset {
   name: string;

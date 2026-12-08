@@ -156,6 +156,12 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
 
       res.writeHead(status, respHeaders);
       upstreamRes.pipe(res);
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          upstreamRes.destroy();
+          upstreamReq.destroy();
+        }
+      });
     }
   );
 
@@ -166,8 +172,13 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
     }
   });
 
-  req.on("close", () => {
+  req.on("aborted", () => {
     upstreamReq.destroy();
+  });
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      upstreamReq.destroy();
+    }
   });
 }
 
@@ -488,9 +499,87 @@ function createWindow() {
   buildMenu();
 }
 
+function fetchTextDirect(targetUrl, hops = 0) {
+  return new Promise((resolve, reject) => {
+    if (hops > 6) return reject(new Error("Too many redirects"));
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      return reject(new Error("Invalid URL"));
+    }
+    const client = parsed.protocol === "https:" ? https : http;
+    const agent = parsed.protocol === "https:" ? httpsAgent : httpAgent;
+    const req = client.get(
+      targetUrl,
+      {
+        agent,
+        timeout: 25000,
+        headers: {
+          "User-Agent": "IPTVSmartersPro",
+          Accept: "*/*",
+        },
+      },
+      (res) => {
+        const status = res.statusCode || 200;
+        if (status >= 300 && status < 400 && res.headers.location) {
+          res.resume();
+          let nextUrl;
+          try {
+            nextUrl = new URL(res.headers.location, targetUrl).toString();
+          } catch {
+            nextUrl = res.headers.location;
+          }
+          return resolve(fetchTextDirect(nextUrl, hops + 1));
+        }
+        if (status !== 200) {
+          res.resume();
+          return reject(new Error(`HTTP ${status}`));
+        }
+        const chunks = [];
+        let total = 0;
+        res.on("data", (c) => {
+          total += c.length;
+          if (total <= 30 * 1024 * 1024) chunks.push(c);
+        });
+        res.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+        res.on("error", reject);
+      }
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("Playlist fetch timeout"));
+    });
+    req.on("error", reject);
+  });
+}
+
+async function fetchM3uFromHomeIp(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.pathname.toLowerCase().includes("get.php") &&
+      (parsed.searchParams.get("type") || "").toLowerCase() === "m3u"
+    ) {
+      parsed.searchParams.set("type", "m3u_plus");
+      try {
+        const upgraded = await fetchTextDirect(parsed.toString());
+        if (upgraded.includes("#EXTM3U") || upgraded.includes("#EXTINF")) {
+          return upgraded;
+        }
+      } catch {
+        // Fall back to exact URL
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return fetchTextDirect(rawUrl);
+}
+
 ipcMain.on("smartks:get-proxy-url", (event) => {
   event.returnValue = localProxyBaseUrl;
 });
+ipcMain.handle("smartks:fetch-m3u", (_e, rawUrl) => fetchM3uFromHomeIp(String(rawUrl || "")));
 ipcMain.handle("smartks:get-auto-update", () => loadSettings().autoUpdate);
 ipcMain.handle("smartks:set-auto-update", (_e, enabled) => {
   saveSettings({ autoUpdate: Boolean(enabled) });

@@ -15,6 +15,25 @@
         app:use_controller="false"
         app:resize_mode="fit" />
 
+    <!-- Numeric Remote Channel Zap OSD (1-9 keys) -->
+    <TextView
+        android:id="@+id/tvChannelNumberOsd"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_margin="28dp"
+        android:background="#E60A0A0D"
+        android:fontFamily="monospace"
+        android:paddingStart="20dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="20dp"
+        android:paddingBottom="10dp"
+        android:text="CH 1"
+        android:textColor="#FFFFFF"
+        android:textSize="28sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <!-- Minimal Now-Playing Toast Banner -->
     <LinearLayout
         android:id="@+id/nowPlayingBanner"
@@ -168,7 +187,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="SMART KS  •  v1.8.1"
+                android:text="SMART KS  •  v2.0.0"
                 android:letterSpacing="0.14"
                 android:textColor="#A1A1AA"
                 android:textSize="11sp"
@@ -307,8 +326,8 @@
             <Button
                 android:id="@+id/btnToggleQuality"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="18dp"
+                android:layout_height="44dp"
+                android:layout_marginTop="14dp"
                 android:background="@drawable/button_selector"
                 android:focusable="true"
                 android:text="Quality: Smart Low-Bitrate (Max Res)"
@@ -317,22 +336,46 @@
                 android:textSize="13sp" />
 
             <Button
+                android:id="@+id/btnToggleStreamFormat"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/button_selector"
+                android:focusable="true"
+                android:text="Stream Format: Auto (Smart)"
+                android:textAllCaps="false"
+                android:textColor="@color/button_text"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnToggleAspect"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/button_selector"
+                android:focusable="true"
+                android:text="Screen Ratio: Fit"
+                android:textAllCaps="false"
+                android:textColor="@color/button_text"
+                android:textSize="13sp" />
+
+            <Button
                 android:id="@+id/btnToggleAutoUpdate"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="10dp"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/button_selector"
                 android:focusable="true"
                 android:text="Automatic Updates: ON"
                 android:textAllCaps="false"
                 android:textColor="@color/button_text"
-                android:textSize="14sp" />
+                android:textSize="13sp" />
 
             <Button
                 android:id="@+id/btnCheckUpdateNow"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
-                android:layout_marginTop="10dp"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/button_selector"
                 android:focusable="true"
                 android:text="Check for Updates Now"
@@ -343,8 +386,8 @@
             <Button
                 android:id="@+id/btnShowMac"
                 android:layout_width="match_parent"
-                android:layout_height="46dp"
-                android:layout_marginTop="10dp"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
                 android:background="@drawable/button_selector"
                 android:focusable="true"
                 android:text="Show MAC Address / Reload Playlist"
@@ -399,7 +442,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:letterSpacing="0.14"
-                android:text="SMART KS  •  v1.8.1"
+                android:text="SMART KS  •  v2.0.0"
                 android:textColor="#A1A1AA"
                 android:textSize="11sp"
                 android:textStyle="bold" />

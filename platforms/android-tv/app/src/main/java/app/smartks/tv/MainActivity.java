@@ -22,12 +22,17 @@ import androidx.core.content.FileProvider;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.extractor.DefaultExtractorsFactory;
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -35,8 +40,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
 import java.security.MessageDigest;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -55,8 +62,10 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
     private static final String KEY_QUALITY = "quality_mode";
-    private static final int CURRENT_VERSION_CODE = 10801;
-    private static final String CURRENT_VERSION_NAME = "1.8.1";
+    private static final String KEY_STREAM_FORMAT = "stream_format";
+    private static final String KEY_ASPECT_MODE = "aspect_mode";
+    private static final int CURRENT_VERSION_CODE = 20000;
+    private static final String CURRENT_VERSION_NAME = "2.0.0";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -68,6 +77,7 @@ public final class MainActivity extends AppCompatActivity {
     private ExoPlayer player;
     private DefaultTrackSelector trackSelector;
     private DefaultMediaSourceFactory defaultMediaSourceFactory;
+    private DefaultExtractorsFactory sharedExtractorsFactory;
     private View pairingScreen;
     private View sidebarPanel;
     private View settingsOverlay;
@@ -75,6 +85,7 @@ public final class MainActivity extends AppCompatActivity {
     private View publicLoadingScreen;
     private View updateNotificationOverlay;
     private View nowPlayingBanner;
+    private TextView tvChannelNumberOsd;
     private TextView tvStartupMac;
     private TextView tvLoadingPercent;
     private TextView tvLoadingStep;
@@ -97,6 +108,8 @@ public final class MainActivity extends AppCompatActivity {
     private TextView tvSettingsMeta;
     private TextView tvUpdateStatus;
     private Button btnToggleQuality;
+    private Button btnToggleStreamFormat;
+    private Button btnToggleAspect;
     private Button btnToggleAutoUpdate;
     private RecyclerView rvChannels;
     private ChannelAdapter adapter;
@@ -108,6 +121,24 @@ public final class MainActivity extends AppCompatActivity {
     private String lastPlaylistStamp = "";
     private boolean autoUpdateEnabled = true;
     private int qualityMode = 0; // 0 = Smart Low-Bitrate (Max Res), 1 = Data Saver 720p, 2 = Ultra Max
+    private int streamFormatMode = 0; // 0 = Auto (Smart), 1 = Force HLS (.m3u8), 2 = Force MPEG-TS (.ts)
+    private int aspectMode = 0; // 0 = Fit, 1 = Fill, 2 = Zoom
+    private final StringBuilder digitZapBuffer = new StringBuilder();
+    private final Runnable digitZapRunnable = () -> {
+        if (digitZapBuffer.length() == 0) return;
+        String numStr = digitZapBuffer.toString();
+        digitZapBuffer.setLength(0);
+        if (tvChannelNumberOsd != null) tvChannelNumberOsd.setVisibility(View.GONE);
+        try {
+            int chNum = Integer.parseInt(numStr);
+            if (chNum >= 1 && chNum <= filteredChannels.size()) {
+                playChannel(chNum - 1);
+            } else {
+                Toast.makeText(this, "Channel #" + chNum + " not found", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Exception ignored) {
+        }
+    };
     private List<Channel> allChannels = Collections.emptyList();
     private List<Channel> filteredChannels = Collections.emptyList();
     private List<String> groups = Collections.singletonList("All");
@@ -172,6 +203,7 @@ public final class MainActivity extends AppCompatActivity {
         publicLoadingScreen = findViewById(R.id.publicLoadingScreen);
         updateNotificationOverlay = findViewById(R.id.updateNotificationOverlay);
         nowPlayingBanner = findViewById(R.id.nowPlayingBanner);
+        tvChannelNumberOsd = findViewById(R.id.tvChannelNumberOsd);
         tvStartupMac = findViewById(R.id.tvStartupMac);
         tvLoadingPercent = findViewById(R.id.tvLoadingPercent);
         tvLoadingStep = findViewById(R.id.tvLoadingStep);
@@ -194,6 +226,8 @@ public final class MainActivity extends AppCompatActivity {
         tvSettingsMeta = findViewById(R.id.tvSettingsMeta);
         tvUpdateStatus = findViewById(R.id.tvUpdateStatus);
         btnToggleQuality = findViewById(R.id.btnToggleQuality);
+        btnToggleStreamFormat = findViewById(R.id.btnToggleStreamFormat);
+        btnToggleAspect = findViewById(R.id.btnToggleAspect);
         btnToggleAutoUpdate = findViewById(R.id.btnToggleAutoUpdate);
         rvChannels = findViewById(R.id.rvChannels);
 
@@ -210,13 +244,18 @@ public final class MainActivity extends AppCompatActivity {
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         autoUpdateEnabled = sp.getBoolean(KEY_AUTO_UPDATE, true);
         qualityMode = sp.getInt(KEY_QUALITY, 0);
+        streamFormatMode = sp.getInt(KEY_STREAM_FORMAT, 0);
+        aspectMode = sp.getInt(KEY_ASPECT_MODE, 0);
         deviceMac = getOrCreatePersistentMac();
 
         tvMacAddress.setText(deviceMac);
         tvStartupMac.setText("MAC: " + deviceMac);
-        tvSidebarMac.setText(deviceMac + " • 0 Reload • Menu Settings");
+        tvSidebarMac.setText(deviceMac + " • 1-9 Zap • 0 Reload • Menu Settings");
         tvSettingsMeta.setText("Smart KS v" + CURRENT_VERSION_NAME + " • MAC " + deviceMac);
         updateQualityButtonText();
+        updateStreamFormatButtonText();
+        updateAspectButtonText();
+        applyAspectMode();
         updateAutoUpdateButtonText();
 
         rvChannels.setLayoutManager(new LinearLayoutManager(this));
@@ -247,6 +286,28 @@ public final class MainActivity extends AppCompatActivity {
                     .apply();
             updateQualityButtonText();
             applyTrackSelectorQuality();
+        });
+
+        btnToggleStreamFormat.setOnClickListener(v -> {
+            streamFormatMode = (streamFormatMode + 1) % 3;
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putInt(KEY_STREAM_FORMAT, streamFormatMode)
+                    .apply();
+            updateStreamFormatButtonText();
+            if (currentChannelIdx >= 0 && currentChannelIdx < filteredChannels.size()) {
+                playChannel(currentChannelIdx);
+            }
+        });
+
+        btnToggleAspect.setOnClickListener(v -> {
+            aspectMode = (aspectMode + 1) % 3;
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putInt(KEY_ASPECT_MODE, aspectMode)
+                    .apply();
+            updateAspectButtonText();
+            applyAspectMode();
         });
 
         btnToggleAutoUpdate.setOnClickListener(v -> {
@@ -297,6 +358,42 @@ public final class MainActivity extends AppCompatActivity {
         } else {
             btnToggleQuality.setText("Quality: Ultra Max (4K / Full)");
         }
+    }
+
+    private void updateStreamFormatButtonText() {
+        if (streamFormatMode == 0) {
+            btnToggleStreamFormat.setText("Stream Format: Auto (Smart)");
+        } else if (streamFormatMode == 1) {
+            btnToggleStreamFormat.setText("Stream Format: Force HLS (.m3u8)");
+        } else {
+            btnToggleStreamFormat.setText("Stream Format: Force MPEG-TS (.ts)");
+        }
+    }
+
+    private void updateAspectButtonText() {
+        if (aspectMode == 0) {
+            btnToggleAspect.setText("Screen Ratio: Fit");
+        } else if (aspectMode == 1) {
+            btnToggleAspect.setText("Screen Ratio: Fill (Full Screen)");
+        } else {
+            btnToggleAspect.setText("Screen Ratio: Zoom");
+        }
+    }
+
+    @OptIn(markerClass = UnstableApi.class)
+    private void applyAspectMode() {
+        if (playerView == null) return;
+        if (aspectMode == 1) {
+            playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL);
+        } else if (aspectMode == 2) {
+            playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+        } else {
+            playerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        }
+    }
+
+    private String currentClockString() {
+        return new SimpleDateFormat("HH:mm", Locale.US).format(new Date());
     }
 
     @OptIn(markerClass = UnstableApi.class)
@@ -490,6 +587,18 @@ public final class MainActivity extends AppCompatActivity {
         trackSelector = new DefaultTrackSelector(this);
         applyTrackSelectorQuality();
 
+        // Hardware + automatic software decoder fallback (plays 4K/HEVC/AC3 cleanly on older TV boxes)
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true);
+
+        // Instant MPEG-TS lock on non-IDR keyframes + standard access unit detection (Smart-IPTV-grade zapping)
+        sharedExtractorsFactory = new DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setTsExtractorFlags(
+                        DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
+                                | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                );
+
         // Ultra-low latency & instant zapping buffer tuned for fast start + 1GB RAM TV boxes
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(1500, 8000, 400, 1000)
@@ -503,9 +612,9 @@ public final class MainActivity extends AppCompatActivity {
                 .setReadTimeoutMs(10000)
                 .setUserAgent("IPTVSmartersPro");
 
-        defaultMediaSourceFactory = new DefaultMediaSourceFactory(httpFactory);
+        defaultMediaSourceFactory = new DefaultMediaSourceFactory(httpFactory, sharedExtractorsFactory);
 
-        player = new ExoPlayer.Builder(this)
+        player = new ExoPlayer.Builder(this, renderersFactory)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(defaultMediaSourceFactory)
@@ -518,10 +627,18 @@ public final class MainActivity extends AppCompatActivity {
             @Override
             public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_BUFFERING) {
-                    tvPlayerStatus.setText("Buffering...");
+                    tvPlayerStatus.setText("Buffering... • " + currentClockString());
                 } else if (state == Player.STATE_READY) {
                     currentReconnectAttempt = 0;
-                    tvPlayerStatus.setText("Live • Ultra-Low Latency");
+                    tvPlayerStatus.setText("Live • Ultra-Low Latency • " + currentClockString());
+                }
+            }
+
+            @Override
+            public void onVideoSizeChanged(@NonNull VideoSize videoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    tvPlayerStatus.setText(videoSize.width + "x" + videoSize.height
+                            + " • Ultra-Low Latency • " + currentClockString());
                 }
             }
 
@@ -800,7 +917,13 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     @OptIn(markerClass = UnstableApi.class)
-    private void startExoPlayback(Channel ch, String streamUrl) {
+    private void startExoPlayback(Channel ch, String rawStreamUrl) {
+        String streamUrl = M3uParser.deriveXtreamUrlForFormat(rawStreamUrl, streamFormatMode);
+
+        // Immediately release previous HTTP socket before opening new stream (critical for max_connections=1 IPTV lines!)
+        player.stop();
+        player.clearMediaItems();
+
         DefaultMediaSourceFactory sourceFactory = defaultMediaSourceFactory;
         if (!ch.userAgent.isEmpty() || !ch.referer.isEmpty() || sourceFactory == null) {
             DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
@@ -815,7 +938,9 @@ public final class MainActivity extends AppCompatActivity {
                 headers.put("Referer", ch.referer);
                 httpFactory.setDefaultRequestProperties(headers);
             }
-            sourceFactory = new DefaultMediaSourceFactory(httpFactory);
+            sourceFactory = sharedExtractorsFactory != null
+                    ? new DefaultMediaSourceFactory(httpFactory, sharedExtractorsFactory)
+                    : new DefaultMediaSourceFactory(httpFactory);
         }
 
         MediaItem mediaItem = new MediaItem.Builder()
@@ -881,9 +1006,25 @@ public final class MainActivity extends AppCompatActivity {
             return super.onKeyDown(keyCode, event);
         }
 
-        if (keyCode == KeyEvent.KEYCODE_0) {
+        if (keyCode == KeyEvent.KEYCODE_0 && digitZapBuffer.length() == 0) {
             Toast.makeText(this, "Reloading playlist...", Toast.LENGTH_SHORT).show();
             checkServerPlaylist(true);
+            return true;
+        }
+
+        // Direct numeric TV remote zapping (1-9, plus 0 when typing multi-digit channel numbers like 10, 105)
+        if (pairingScreen.getVisibility() != View.VISIBLE
+                && !filteredChannels.isEmpty()
+                && keyCode >= KeyEvent.KEYCODE_0
+                && keyCode <= KeyEvent.KEYCODE_9) {
+            int digit = keyCode - KeyEvent.KEYCODE_0;
+            if (digitZapBuffer.length() < 5) {
+                digitZapBuffer.append(digit);
+            }
+            tvChannelNumberOsd.setText("CH " + digitZapBuffer);
+            tvChannelNumberOsd.setVisibility(View.VISIBLE);
+            mainHandler.removeCallbacks(digitZapRunnable);
+            mainHandler.postDelayed(digitZapRunnable, 1100);
             return true;
         }
 
