@@ -6,6 +6,7 @@ export interface Channel {
   id: string;
   name: string;
   url: string;
+  backupUrls?: string[];
   logo?: string;
   group: string;
   tvgId?: string;

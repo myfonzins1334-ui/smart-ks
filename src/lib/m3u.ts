@@ -32,7 +32,6 @@ function detectKind(url: string, group: string, name: string): ContentKind {
 
 function parseAttributes(header: string): Record<string, string> {
   const attrs: Record<string, string> = {};
-  // Matches key="value", key='value', or key=value (M3U & M3U_PLUS)
   const regex = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(header)) !== null) {
@@ -69,17 +68,15 @@ function splitPipeHeaders(rawUrl: string): {
 }
 
 /**
- * Full M3U & M3U_PLUS parser supporting:
- * - #EXTM3U header EPG tags (url-tvg, x-tvg-url)
- * - #EXTINF attributes (tvg-id, tvg-name, tvg-logo, group-title, tvg-chno, catchup*)
- * - #EXTGRP category lines
- * - #EXTVLCOPT (http-user-agent, http-referrer)
- * - Pipe headers (url|User-Agent=...&Referer=...)
- * - Streams over http/https/rtmp/rtsp/mms
+ * Full M3U & M3U_PLUS parser with automatic duplicate channel backup merging:
+ * When the same channel appears multiple times with different server URLs,
+ * extra URLs are attached as backupUrls[] (prioritizing HTTPS streams first)
+ * so players can automatically fail over if a stream goes offline.
  */
 export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlaylistResponse {
   const lines = rawText.split(/\r?\n/);
   const channels: Channel[] = [];
+  const channelByKey = new Map<string, Channel>();
   const groupSet = new Set<string>();
 
   let detectedEpgUrl: string | undefined;
@@ -113,7 +110,6 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
     }
 
     if (line.startsWith("#EXTINF:")) {
-      // Find comma outside quotes for channel display name
       let inQuotes = false;
       let quoteChar = "";
       let commaIdx = -1;
@@ -173,9 +169,7 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
       continue;
     }
 
-    if (line.startsWith("#")) {
-      continue;
-    }
+    if (line.startsWith("#")) continue;
 
     if (/^(https?|rtmps?|rtsp|mms):\/\//i.test(line)) {
       const parsedUrl = splitPipeHeaders(line);
@@ -188,7 +182,26 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
       const kind = detectKind(parsedUrl.url, groupName, displayName);
       groupSet.add(groupName);
 
-      channels.push({
+      // Deduplicate same channel name + group into automatic backupUrls[]
+      const dedupeKey = `${groupName.toLowerCase()}::${displayName.toLowerCase()}`;
+      const existing = channelByKey.get(dedupeKey);
+      if (existing && existing.url !== parsedUrl.url) {
+        const backups = existing.backupUrls ?? [];
+        if (!backups.includes(parsedUrl.url) && backups.length < 4) {
+          // Promote HTTPS stream to primary if current primary is HTTP
+          if (existing.url.startsWith("http://") && parsedUrl.url.startsWith("https://")) {
+            backups.unshift(existing.url);
+            existing.url = parsedUrl.url;
+          } else {
+            backups.push(parsedUrl.url);
+          }
+          existing.backupUrls = backups;
+        }
+        currentMeta = null;
+        continue;
+      }
+
+      const item: Channel = {
         id: `ch-${channels.length + 1}`,
         name: displayName,
         url: parsedUrl.url,
@@ -201,7 +214,9 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
         userAgent: meta.userAgent || parsedUrl.userAgent,
         referer: meta.referer || parsedUrl.referer,
         kind,
-      });
+      };
+      channels.push(item);
+      channelByKey.set(dedupeKey, item);
 
       currentMeta = null;
       if (channels.length >= maxChannels) break;
@@ -232,9 +247,6 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
   };
 }
 
-/**
- * Builds a standard M3U Plus URL from Xtream Codes credentials.
- */
 export function buildXtreamM3UUrl(host: string, user: string, pass: string): string {
   const cleanHost = host.trim().replace(/\/+$/, "");
   const normalizedHost = /^https?:\/\//i.test(cleanHost) ? cleanHost : `http://${cleanHost}`;

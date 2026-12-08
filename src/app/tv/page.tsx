@@ -5,6 +5,7 @@ import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 import { VideoPlayer } from "@/components/VideoPlayer";
 import { Logo } from "@/components/Logo";
+import { PUBLIC_PACKS } from "@/lib/publicPacks";
 import { Channel, ContentKind, PlaylistConfig } from "@/lib/types";
 import {
   Star,
@@ -13,7 +14,6 @@ import {
   ArrowLeft,
   PanelLeftClose,
   PanelLeftOpen,
-  Play,
   Zap,
   ChevronLeft,
   ChevronRight,
@@ -21,13 +21,16 @@ import {
   X,
   Download,
   Check,
+  Globe,
+  Lock,
 } from "lucide-react";
 
 const FAVORITES_KEY = "smartks_favorites";
 const MAC_KEY = "smartks_mac_address";
 const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
-const WEB_VERSION = "1.3.0";
+const AUTO_SKIP_KEY = "smartks_auto_skip";
+const WEB_VERSION = "1.4.0";
 const PAGE_SIZE = 60;
 
 interface DesktopBridge {
@@ -52,6 +55,9 @@ declare global {
 }
 
 export default function TVPlayerPage() {
+  const [isAppMode, setIsAppMode] = useState(false);
+  const [sourceMode, setSourceMode] = useState<"private" | "public">("private");
+  const [activePublicPack, setActivePublicPack] = useState<string>("albanian");
   const [macAddress, setMacAddress] = useState<string>("");
   const [playlists, setPlaylists] = useState<PlaylistConfig[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -65,6 +71,7 @@ export default function TVPlayerPage() {
   const [favorites, setFavorites] = useState<string[]>([]);
   const [liteMode, setLiteMode] = useState(false);
   const [autoUpdate, setAutoUpdate] = useState(true);
+  const [autoSkipBroken, setAutoSkipBroken] = useState(true);
   const [showSettings, setShowSettings] = useState(false);
   const [appVersion, setAppVersion] = useState(WEB_VERSION);
   const [updateStatus, setUpdateStatus] = useState<string | null>(null);
@@ -80,6 +87,7 @@ export default function TVPlayerPage() {
   const loadPlaylist = useCallback(async (pl: PlaylistConfig) => {
     setLoadingChannels(true);
     setLoadError(null);
+    setSourceMode("private");
     try {
       const res = await fetch("/api/m3u", {
         method: "POST",
@@ -100,13 +108,45 @@ export default function TVPlayerPage() {
         setChannels(data.channels || []);
         setGroups(["All", ...(data.groups || [])]);
         setPlaylistFormat(data.format || "m3u");
+        setSelectedGroup("All");
+        setActiveKind("all");
         setPage(0);
+        setShowMacOverlay(false);
         if (data.channels?.length > 0) {
           setSelectedChannel(data.channels[0]);
         }
       }
     } catch {
       setLoadError("Network error loading playlist.");
+    } finally {
+      setLoadingChannels(false);
+    }
+  }, []);
+
+  const loadPublicPack = useCallback(async (packId: string) => {
+    setLoadingChannels(true);
+    setLoadError(null);
+    setSourceMode("public");
+    setActivePublicPack(packId);
+    try {
+      const res = await fetch(`/api/public?pack=${encodeURIComponent(packId)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        setLoadError(data.error || "Failed to load public channels.");
+      } else {
+        setChannels(data.channels || []);
+        setGroups(["All", ...(data.groups || [])]);
+        setPlaylistFormat("public");
+        setSelectedGroup("All");
+        setActiveKind("all");
+        setPage(0);
+        setShowMacOverlay(false);
+        if (data.channels?.length > 0) {
+          setSelectedChannel(data.channels[0]);
+        }
+      }
+    } catch {
+      setLoadError("Network error loading public channels.");
     } finally {
       setLoadingChannels(false);
     }
@@ -130,17 +170,18 @@ export default function TVPlayerPage() {
             void loadPlaylist(incoming[0]);
           }
         } else if (lastPlaylistStampRef.current !== "") {
-          // Playlist was remotely deleted via /mylist
           lastPlaylistStampRef.current = "";
           setPlaylists([]);
-          setChannels([]);
-          setSelectedChannel(null);
+          if (sourceMode === "private") {
+            setChannels([]);
+            setSelectedChannel(null);
+          }
         }
       } catch {
         // ignore
       }
     },
-    [loadPlaylist]
+    [loadPlaylist, sourceMode]
   );
 
   useEffect(() => {
@@ -153,6 +194,13 @@ export default function TVPlayerPage() {
       .then((r) => r.json())
       .then((data) => {
         setOrigin(window.location.origin);
+        const params = new URLSearchParams(window.location.search);
+        const standalone =
+          Boolean(window.smartKsDesktop) ||
+          params.get("mode") === "app" ||
+          window.matchMedia?.("(display-mode: standalone)").matches;
+        setIsAppMode(standalone);
+
         try {
           const savedFavs = localStorage.getItem(FAVORITES_KEY);
           if (savedFavs) setFavorites(JSON.parse(savedFavs));
@@ -164,9 +212,10 @@ export default function TVPlayerPage() {
           setLiteMode(savedLite ? savedLite === "1" : lowMemDevice);
 
           const savedAuto = localStorage.getItem(AUTO_UPDATE_KEY);
-          if (savedAuto !== null) {
-            setAutoUpdate(savedAuto !== "0");
-          }
+          if (savedAuto !== null) setAutoUpdate(savedAuto !== "0");
+          const savedSkip = localStorage.getItem(AUTO_SKIP_KEY);
+          if (savedSkip !== null) setAutoSkipBroken(savedSkip !== "0");
+
           if (window.smartKsDesktop) {
             setAppVersion(window.smartKsDesktop.version);
             window.smartKsDesktop
@@ -177,6 +226,7 @@ export default function TVPlayerPage() {
         } catch {
           // ignore
         }
+
         if (data.macAddress) {
           localStorage.setItem(MAC_KEY, data.macAddress);
           setMacAddress(data.macAddress);
@@ -191,7 +241,7 @@ export default function TVPlayerPage() {
       .catch(() => {});
   }, [loadPlaylist]);
 
-  // Continuously sync playlists pushed remotely from /mylist to this device's MAC address
+  // Continuously sync Private MAC playlists pushed from /mylist
   useEffect(() => {
     if (!macAddress) return;
     const intervalMs = playlists.length === 0 ? 4000 : 10000;
@@ -201,7 +251,6 @@ export default function TVPlayerPage() {
     return () => clearInterval(interval);
   }, [macAddress, playlists.length, refreshFromServer]);
 
-  // Automatic Web/TV version check when Auto-Update is enabled
   useEffect(() => {
     if (!autoUpdate) return;
     const timer = setInterval(async () => {
@@ -210,7 +259,6 @@ export default function TVPlayerPage() {
         if (!res.ok) return;
         const data = await res.json();
         if (data.version && data.version !== WEB_VERSION && !window.smartKsDesktop) {
-          // Smoothly reload Web/Smart TV app to pick up new version when Auto-Update is ON
           window.location.reload();
         }
       } catch {
@@ -240,6 +288,16 @@ export default function TVPlayerPage() {
     const start = safePage * PAGE_SIZE;
     return filteredChannels.slice(start, start + PAGE_SIZE);
   }, [filteredChannels, safePage]);
+
+  const selectNextChannel = useCallback(() => {
+    if (!filteredChannels.length) return;
+    const idx = selectedChannel
+      ? filteredChannels.findIndex((c) => c.id === selectedChannel.id)
+      : 0;
+    const nextIdx = (idx + 1) % filteredChannels.length;
+    setSelectedChannel(filteredChannels[nextIdx]);
+    setPage(Math.floor(nextIdx / PAGE_SIZE));
+  }, [filteredChannels, selectedChannel]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -319,6 +377,16 @@ export default function TVPlayerPage() {
     }
   }
 
+  function toggleAutoSkip() {
+    const next = !autoSkipBroken;
+    setAutoSkipBroken(next);
+    try {
+      localStorage.setItem(AUTO_SKIP_KEY, next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }
+
   async function toggleAutoUpdate() {
     const next = !autoUpdate;
     setAutoUpdate(next);
@@ -368,21 +436,11 @@ export default function TVPlayerPage() {
     setUpdateStatus("Installer downloaded and opened.");
   }
 
-  async function loadPublicDemo() {
-    await loadPlaylist({
-      id: "demo",
-      name: "Public Free Albanian TV",
-      sourceType: "m3u_url",
-      m3uUrl: "https://iptv-org.github.io/iptv/languages/sqi.m3u",
-      updatedAt: new Date().toISOString(),
-    });
-  }
-
   const myListUrl = `${origin}/mylist?mac=${encodeURIComponent(macAddress)}`;
 
   const settingsModal = showSettings ? (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-[#0A0A0D] p-6 shadow-2xl space-y-5">
+      <div className="w-full max-w-md rounded-2xl border border-white/[0.12] bg-[#0A0A0D] p-6 shadow-2xl space-y-4">
         <div className="flex items-center justify-between border-b border-white/[0.07] pb-4">
           <div>
             <h2 className="text-[16px] font-semibold text-white">Settings</h2>
@@ -396,12 +454,12 @@ export default function TVPlayerPage() {
           </button>
         </div>
 
-        {/* Auto-Update Toggle */}
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#050507] p-4">
+        {/* Auto-Update */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#050507] p-3.5">
           <div>
             <div className="text-[13px] font-medium text-white">Automatic Updates</div>
             <p className="mt-0.5 text-[11px] text-zinc-500">
-              Automatically download and apply new Smart KS versions when released.
+              Automatically download and apply new Smart KS versions.
             </p>
           </div>
           <button
@@ -421,12 +479,37 @@ export default function TVPlayerPage() {
           </button>
         </div>
 
-        {/* Low-RAM Lite Mode Toggle */}
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#050507] p-4">
+        {/* Auto-Skip Broken Streams */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#050507] p-3.5">
+          <div>
+            <div className="text-[13px] font-medium text-white">Auto-Failover &amp; Skip Offline</div>
+            <p className="mt-0.5 text-[11px] text-zinc-500">
+              Tries backup mirrors first, then skips to next working channel automatically.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={toggleAutoSkip}
+            role="switch"
+            aria-checked={autoSkipBroken}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition ${
+              autoSkipBroken ? "bg-white" : "bg-zinc-800"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full transition ${
+                autoSkipBroken ? "translate-x-6 bg-black" : "translate-x-1 bg-zinc-400"
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Low-RAM Lite Mode */}
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#050507] p-3.5">
           <div>
             <div className="text-[13px] font-medium text-white">Low-RAM Lite Mode</div>
             <p className="mt-0.5 text-[11px] text-zinc-500">
-              Hides channel logos for faster performance on older TVs and 1GB RAM boxes.
+              Hides channel logos for maximum speed on older TVs.
             </p>
           </div>
           <button
@@ -446,14 +529,14 @@ export default function TVPlayerPage() {
           </button>
         </div>
 
-        {/* Device MAC & Manual Update Check */}
-        <div className="rounded-xl border border-white/[0.08] bg-[#050507] p-4 space-y-3">
+        {/* Device MAC & Manual Check */}
+        <div className="rounded-xl border border-white/[0.08] bg-[#050507] p-3.5 space-y-3">
           <div className="flex items-center justify-between text-[12px]">
             <span className="text-zinc-400">Device MAC</span>
             <span className="font-mono text-zinc-200">{macAddress || "--"}</span>
           </div>
 
-          <div className="flex flex-wrap gap-2 pt-1">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={handleCheckUpdates}
@@ -487,22 +570,25 @@ export default function TVPlayerPage() {
     </div>
   ) : null;
 
-  // Minimalist MAC Pairing Screen
+  // Device MAC + Public TV Hub (NO Overview / NO Download buttons inside Installed App Mode!)
   if (channels.length === 0 || showMacOverlay) {
     return (
       <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col">
         {settingsModal}
         <header className="flex h-16 items-center justify-between border-b border-white/[0.07] px-6">
           <div className="flex items-center gap-3">
-            <Link
-              href="/"
-              className="rounded-lg border border-white/[0.08] bg-white/[0.03] p-1.5 text-zinc-400 hover:text-white transition"
-              title="Home"
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
+            {!isAppMode && (
+              <Link
+                href="/"
+                className="rounded-lg border border-white/[0.08] bg-white/[0.03] p-1.5 text-zinc-400 hover:text-white transition"
+                title="Home"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </Link>
+            )}
             <Logo size={26} />
           </div>
+
           <div className="flex items-center gap-2">
             <button
               onClick={() => setShowSettings(true)}
@@ -514,7 +600,7 @@ export default function TVPlayerPage() {
             {channels.length > 0 && (
               <button
                 onClick={() => setShowMacOverlay(false)}
-                className="rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-white/[0.1] transition"
+                className="rounded-lg bg-white px-3.5 py-1.5 text-[12px] font-medium text-black hover:bg-zinc-200 transition"
               >
                 Return to Player
               </button>
@@ -522,33 +608,34 @@ export default function TVPlayerPage() {
           </div>
         </header>
 
-        <main className="mx-auto flex w-full max-w-3xl flex-1 items-center justify-center p-6">
-          <div className="grid w-full gap-8 rounded-2xl border border-white/[0.09] bg-[#0A0A0D] p-7 sm:p-10 md:grid-cols-[210px_1fr] items-center">
-            <div className="mx-auto flex flex-col items-center rounded-xl bg-white p-4">
+        <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center gap-6 p-6">
+          {/* Private MAC Card */}
+          <div className="grid w-full gap-7 rounded-2xl border border-white/[0.09] bg-[#0A0A0D] p-7 sm:p-8 md:grid-cols-[190px_1fr] items-center">
+            <div className="mx-auto flex flex-col items-center rounded-xl bg-white p-3.5">
               {macAddress ? (
-                <QRCodeSVG value={myListUrl} size={172} level="M" />
+                <QRCodeSVG value={myListUrl} size={156} level="M" />
               ) : (
-                <div className="h-[172px] w-[172px] animate-pulse rounded bg-zinc-200" />
+                <div className="h-[156px] w-[156px] animate-pulse rounded bg-zinc-200" />
               )}
             </div>
 
-            <div className="space-y-5">
+            <div className="space-y-4">
               <div>
                 <div className="inline-flex items-center gap-2 text-[11px] font-medium text-zinc-400">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Waiting for playlist · Press 0 to reload
+                  Private Playlist · Synced live by MAC · Press 0 to reload
                 </div>
-                <h1 className="mt-2 text-2xl font-semibold tracking-[-0.03em] text-white">
+                <h1 className="mt-1.5 text-2xl font-semibold tracking-[-0.03em] text-white">
                   Device MAC Address
                 </h1>
-                <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-400">
-                  Open <span className="font-mono text-zinc-200">{origin}/mylist</span> on your
+                <p className="mt-1 text-[13px] leading-relaxed text-zinc-400">
+                  Open <span className="font-mono text-zinc-200">{origin}/mylist</span> from your
                   phone or browser, enter this MAC, and send your M3U, M3U Plus, or Xtream list.
                 </p>
               </div>
 
-              <div className="rounded-xl border border-white/[0.1] bg-[#050507] px-5 py-4 text-center">
-                <div className="font-mono text-2xl sm:text-[28px] font-semibold tracking-[0.08em] text-white">
+              <div className="rounded-xl border border-white/[0.1] bg-[#050507] px-5 py-3.5 text-center">
+                <div className="font-mono text-2xl sm:text-[26px] font-semibold tracking-[0.08em] text-white select-all">
                   {macAddress || "--:--:--:--:--:--"}
                 </div>
               </div>
@@ -559,22 +646,50 @@ export default function TVPlayerPage() {
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-2.5 pt-1">
+              <div className="flex flex-wrap gap-2">
                 <button
-                  onClick={loadPublicDemo}
+                  onClick={() => macAddress && refreshFromServer(macAddress, true)}
                   disabled={loadingChannels}
-                  className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-white px-4 py-2 text-[12px] font-medium text-black hover:bg-zinc-200 transition disabled:opacity-50"
                 >
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  {loadingChannels ? "Loading..." : "Try Free Public Channels"}
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingChannels ? "animate-spin" : ""}`} />
+                  Check Private Playlist (0)
                 </button>
-                <Link
-                  href={`/mylist?mac=${encodeURIComponent(macAddress)}`}
-                  className="inline-flex items-center rounded-xl border border-white/[0.12] bg-white/[0.03] px-4 py-2.5 text-[13px] font-medium text-zinc-200 transition hover:bg-white/[0.07]"
-                >
-                  Open My List
-                </Link>
+                {!isAppMode && (
+                  <Link
+                    href={`/mylist?mac=${encodeURIComponent(macAddress)}`}
+                    className="inline-flex items-center rounded-xl border border-white/[0.12] bg-white/[0.03] px-4 py-2 text-[12px] font-medium text-zinc-200 hover:bg-white/[0.07] transition"
+                  >
+                    Open My List
+                  </Link>
+                )}
               </div>
+            </div>
+          </div>
+
+          {/* Public Free Live TV Packs (Sports, Movies, News, Music, 12+ Countries with Backup Mirrors) */}
+          <div className="rounded-2xl border border-white/[0.09] bg-[#0A0A0D] p-6">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-zinc-400" />
+                <h2 className="text-[14px] font-semibold text-white">Public Live Channels</h2>
+              </div>
+              <span className="text-[11px] font-mono text-zinc-500">
+                Free-to-Air · Multi-Mirror Backup
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {PUBLIC_PACKS.map((pack) => (
+                <button
+                  key={pack.id}
+                  onClick={() => void loadPublicPack(pack.id)}
+                  disabled={loadingChannels}
+                  className="rounded-xl border border-white/[0.1] bg-[#050507] px-3.5 py-2 text-[12px] font-medium text-zinc-200 hover:border-white/30 hover:bg-white hover:text-black transition disabled:opacity-50"
+                >
+                  {pack.label}
+                </button>
+              ))}
             </div>
           </div>
         </main>
@@ -585,8 +700,8 @@ export default function TVPlayerPage() {
   return (
     <div className="flex h-screen flex-col bg-[#050507] text-zinc-100 overflow-hidden">
       {settingsModal}
-      {/* Minimal Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] bg-[#050507] px-4">
+      {/* Pure Minimal Player Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[#050507] px-4">
         <div className="flex items-center gap-2.5">
           <button
             onClick={() => setSidebarOpen((v) => !v)}
@@ -600,11 +715,57 @@ export default function TVPlayerPage() {
             )}
           </button>
 
-          <Link href="/" className="hidden sm:inline-flex">
-            <Logo size={24} />
-          </Link>
+          {isAppMode ? (
+            <button
+              onClick={() => setShowMacOverlay(true)}
+              className="hidden sm:inline-flex"
+              title="Device MAC & Sources"
+            >
+              <Logo size={24} />
+            </button>
+          ) : (
+            <Link href="/" className="hidden sm:inline-flex">
+              <Logo size={24} />
+            </Link>
+          )}
 
-          <div className="hidden md:flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-0.5 ml-2">
+          {/* Private MAC vs Public TV Switcher */}
+          <div className="flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-0.5 ml-1">
+            <button
+              onClick={() => {
+                if (playlists.length > 0) {
+                  void loadPlaylist(playlists[0]);
+                } else {
+                  setShowMacOverlay(true);
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                sourceMode === "private"
+                  ? "bg-white text-black"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <Lock className="h-3 w-3" />
+              Private
+            </button>
+            <button
+              onClick={() => {
+                if (sourceMode !== "public") {
+                  void loadPublicPack(activePublicPack);
+                }
+              }}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                sourceMode === "public"
+                  ? "bg-white text-black"
+                  : "text-zinc-400 hover:text-white"
+              }`}
+            >
+              <Globe className="h-3 w-3" />
+              Public
+            </button>
+          </div>
+
+          <div className="hidden lg:flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-0.5">
             {(
               [
                 { id: "all", label: "All" },
@@ -620,7 +781,7 @@ export default function TVPlayerPage() {
                   setActiveKind(tab.id);
                   setPage(0);
                 }}
-                className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition ${
+                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                   activeKind === tab.id
                     ? "bg-white text-black"
                     : "text-zinc-400 hover:text-white"
@@ -632,7 +793,7 @@ export default function TVPlayerPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
             <input
@@ -657,7 +818,6 @@ export default function TVPlayerPage() {
             title="Low-RAM Fast Mode"
           >
             <Zap className="h-3 w-3" />
-            <span className="hidden lg:inline">Lite</span>
           </button>
 
           <button
@@ -669,9 +829,13 @@ export default function TVPlayerPage() {
           </button>
 
           <button
-            onClick={() => macAddress && refreshFromServer(macAddress, true)}
+            onClick={() =>
+              sourceMode === "public"
+                ? void loadPublicPack(activePublicPack)
+                : macAddress && void refreshFromServer(macAddress, true)
+            }
             className="rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1.5 text-zinc-400 hover:text-white transition"
-            title="Reload Playlist (0)"
+            title="Reload (0)"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingChannels ? "animate-spin" : ""}`} />
           </button>
@@ -686,11 +850,25 @@ export default function TVPlayerPage() {
         </div>
       </header>
 
-      {/* Main Content */}
+      {/* Main Player Layout */}
       <div className="flex flex-1 overflow-hidden">
         {sidebarOpen && (
           <aside className="flex w-72 shrink-0 flex-col border-r border-white/[0.07] bg-[#070709]">
-            <div className="border-b border-white/[0.07] p-2.5">
+            <div className="border-b border-white/[0.07] p-2.5 space-y-2">
+              {sourceMode === "public" && (
+                <select
+                  value={activePublicPack}
+                  onChange={(e) => void loadPublicPack(e.target.value)}
+                  className="w-full rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-[12px] font-medium text-white focus:border-white/30 focus:outline-none"
+                >
+                  {PUBLIC_PACKS.map((p) => (
+                    <option key={p.id} value={p.id} className="bg-[#0C0C10]">
+                      Public: {p.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <select
                 value={selectedGroup}
                 onChange={(e) => {
@@ -741,7 +919,12 @@ export default function TVPlayerPage() {
                       )}
                       <div className="truncate">
                         <div className="font-medium truncate">{ch.name}</div>
-                        <div className="text-[10px] text-zinc-500 truncate">{ch.group}</div>
+                        <div className="text-[10px] text-zinc-500 truncate">
+                          {ch.group}
+                          {ch.backupUrls && ch.backupUrls.length > 0
+                            ? ` · +${ch.backupUrls.length} backup`
+                            : ""}
+                        </div>
                       </div>
                     </div>
 
@@ -804,10 +987,13 @@ export default function TVPlayerPage() {
           {selectedChannel ? (
             <VideoPlayer
               url={selectedChannel.url}
+              backupUrls={selectedChannel.backupUrls}
               title={selectedChannel.name}
               group={selectedChannel.group}
               userAgent={selectedChannel.userAgent}
               referer={selectedChannel.referer}
+              autoSkipBroken={autoSkipBroken}
+              onNextChannel={selectNextChannel}
             />
           ) : (
             <div className="flex h-full items-center justify-center rounded-xl border border-white/[0.07] bg-[#08080B] text-[13px] text-zinc-500">

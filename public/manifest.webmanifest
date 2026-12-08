@@ -2,7 +2,7 @@
   "name": "Smart KS",
   "short_name": "Smart KS",
   "description": "Minimalist multi-platform IPTV media player for Smart TV, macOS, and Windows.",
-  "start_url": "/tv",
+  "start_url": "/tv?mode=app",
   "display": "standalone",
   "background_color": "#050507",
   "theme_color": "#050507",

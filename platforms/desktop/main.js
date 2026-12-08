@@ -5,7 +5,7 @@ const http = require("http");
 const https = require("https");
 
 const BASE_URL = "https://smart-ks-b7us.vercel.app";
-const APP_URL = `${BASE_URL}/tv`;
+const APP_URL = `${BASE_URL}/tv?mode=app`;
 const VERSION_API = `${BASE_URL}/api/version`;
 
 let mainWindow = null;
@@ -387,14 +387,9 @@ function buildMenu() {
       label: "View",
       submenu: [
         {
-          label: "Open Player",
+          label: "Player & MAC",
           accelerator: "CmdOrCtrl+1",
-          click: () => mainWindow && mainWindow.loadURL(`${BASE_URL}/tv`),
-        },
-        {
-          label: "My List",
-          accelerator: "CmdOrCtrl+2",
-          click: () => mainWindow && mainWindow.loadURL(`${BASE_URL}/mylist`),
+          click: () => mainWindow && mainWindow.loadURL(`${BASE_URL}/tv?mode=app`),
         },
         { type: "separator" },
         { role: "reload" },

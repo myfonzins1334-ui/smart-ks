@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "1.3.0";
+const FALLBACK_VERSION = "1.4.0";
 
 interface GitHubAsset {
   name: string;

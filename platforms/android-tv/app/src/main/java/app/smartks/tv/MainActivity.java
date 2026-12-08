@@ -48,8 +48,14 @@ public final class MainActivity extends AppCompatActivity {
     private static final String PREFS = "smartks_prefs";
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
-    private static final int CURRENT_VERSION_CODE = 10300;
-    private static final String CURRENT_VERSION_NAME = "1.3.0";
+    private static final int CURRENT_VERSION_CODE = 10400;
+    private static final String CURRENT_VERSION_NAME = "1.4.0";
+    private static final String[] PUBLIC_PACK_IDS = {
+            "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
+    };
+    private static final String[] PUBLIC_PACK_LABELS = {
+            "Shqip", "Sports", "Movies", "News", "Music", "Germany", "UK", "USA", "Italy", "Turkey", "France", "Switzerland"
+    };
 
     private PlayerView playerView;
     private ExoPlayer player;
@@ -82,6 +88,8 @@ public final class MainActivity extends AppCompatActivity {
     private List<String> groups = Collections.singletonList("All");
     private int currentGroupIdx = 0;
     private int currentChannelIdx = -1;
+    private int currentBackupAttempt = -1;
+    private int currentPublicPackIdx = 0;
     private boolean pollingActive = false;
     private long lastBackPress = 0;
 
@@ -319,7 +327,18 @@ public final class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
-                tvPlayerStatus.setText("Stream error: " + error.getErrorCodeName());
+                if (currentChannelIdx >= 0 && currentChannelIdx < filteredChannels.size()) {
+                    Channel ch = filteredChannels.get(currentChannelIdx);
+                    int nextBackup = currentBackupAttempt + 1;
+                    if (nextBackup < ch.backupUrls.size()) {
+                        currentBackupAttempt = nextBackup;
+                        tvPlayerStatus.setText("Switching to backup mirror #" + (nextBackup + 2) + "...");
+                        showBannerTemporary();
+                        startExoPlayback(ch, ch.backupUrls.get(nextBackup));
+                        return;
+                    }
+                }
+                tvPlayerStatus.setText("Stream offline (" + error.getErrorCodeName() + ")");
                 showBannerTemporary();
             }
         });
@@ -377,16 +396,31 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void loadPublicDemo() {
-        tvPairingStatus.setText("Loading free public channels...");
+        String packId = PUBLIC_PACK_IDS[currentPublicPackIdx];
+        String packLabel = PUBLIC_PACK_LABELS[currentPublicPackIdx];
+        currentPublicPackIdx = (currentPublicPackIdx + 1) % PUBLIC_PACK_IDS.length;
+        tvPairingStatus.setText("Loading Public TV: " + packLabel + "...");
         executor.execute(() -> {
             try {
-                JSONObject demo = new JSONObject();
-                demo.put("sourceType", "m3u_url");
-                demo.put("m3uUrl", "https://iptv-org.github.io/iptv/languages/sqi.m3u");
-                loadPlaylistObject(demo);
+                ApiClient.PlaylistResult result = ApiClient.fetchPublicPack(packId);
+                mainHandler.post(() -> {
+                    startPolling();
+                    allChannels = result.channels;
+                    groups = result.groups;
+                    currentGroupIdx = 0;
+                    applyGroupFilter();
+                    if (!filteredChannels.isEmpty()) {
+                        pairingScreen.setVisibility(View.GONE);
+                        sidebarPanel.setVisibility(View.VISIBLE);
+                        playChannel(0);
+                        rvChannels.requestFocus();
+                    } else {
+                        tvPairingStatus.setText("No channels in " + packLabel);
+                    }
+                });
             } catch (Exception e) {
                 mainHandler.post(() ->
-                        tvPairingStatus.setText("Demo failed: " + e.getMessage()));
+                        tvPairingStatus.setText("Public TV error: " + e.getMessage()));
             }
         });
     }
@@ -437,6 +471,7 @@ public final class MainActivity extends AppCompatActivity {
     private void playChannel(int index) {
         if (index < 0 || index >= filteredChannels.size() || player == null) return;
         currentChannelIdx = index;
+        currentBackupAttempt = -1;
         Channel ch = filteredChannels.get(index);
         adapter.setActivePosition(index);
 
@@ -444,12 +479,16 @@ public final class MainActivity extends AppCompatActivity {
         tvNowTitle.setText((index + 1) + ". " + ch.name);
         tvPlayerStatus.setText("Connecting...");
         showBannerTemporary();
+        startExoPlayback(ch, ch.url);
+    }
 
+    @OptIn(markerClass = UnstableApi.class)
+    private void startExoPlayback(Channel ch, String streamUrl) {
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(10000)
                 .setReadTimeoutMs(15000)
-                .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.2" : ch.userAgent);
+                .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.4" : ch.userAgent);
 
         if (!ch.referer.isEmpty()) {
             Map<String, String> headers = new HashMap<>();
@@ -458,7 +497,7 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         DefaultMediaSourceFactory sourceFactory = new DefaultMediaSourceFactory(httpFactory);
-        player.setMediaSource(sourceFactory.createMediaSource(MediaItem.fromUri(ch.url)));
+        player.setMediaSource(sourceFactory.createMediaSource(MediaItem.fromUri(streamUrl)));
         player.prepare();
         player.play();
     }

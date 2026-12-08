@@ -100,6 +100,12 @@ public final class ApiClient {
         throw new Exception("Too many redirects");
     }
 
+    public static PlaylistResult fetchPublicPack(String packId) throws Exception {
+        String encoded = URLEncoder.encode(packId, "UTF-8");
+        JSONObject res = requestJson("GET", BASE_URL + "/api/public?pack=" + encoded, null);
+        return parsePlaylistJson(res);
+    }
+
     public static PlaylistResult fetchParsedPlaylist(JSONObject playlistConfig) throws Exception {
         JSONObject body = new JSONObject();
         body.put("sourceType", playlistConfig.optString("sourceType", "m3u_url"));
@@ -111,6 +117,10 @@ public final class ApiClient {
         body.put("maxChannels", 25000);
 
         JSONObject res = requestJson("POST", BASE_URL + "/api/m3u", body.toString());
+        return parsePlaylistJson(res);
+    }
+
+    private static PlaylistResult parsePlaylistJson(JSONObject res) throws Exception {
         JSONArray chArr = res.optJSONArray("channels");
         JSONArray grpArr = res.optJSONArray("groups");
 
@@ -118,9 +128,18 @@ public final class ApiClient {
         if (chArr != null) {
             for (int i = 0; i < chArr.length(); i++) {
                 JSONObject o = chArr.getJSONObject(i);
+                JSONArray bArr = o.optJSONArray("backupUrls");
+                List<String> backups = new ArrayList<>();
+                if (bArr != null) {
+                    for (int b = 0; b < bArr.length(); b++) {
+                        String bu = bArr.optString(b, "");
+                        if (!bu.isEmpty()) backups.add(bu);
+                    }
+                }
                 channels.add(new Channel(
                         o.optString("name", "Channel " + (i + 1)),
                         o.optString("url", ""),
+                        backups,
                         o.optString("group", "General"),
                         o.optString("userAgent", ""),
                         o.optString("referer", "")
