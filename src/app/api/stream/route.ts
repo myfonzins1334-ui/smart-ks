@@ -42,7 +42,7 @@ function rewriteM3U8(manifest: string, baseUrl: string, proxyPrefix: string, ua?
 
 export async function GET(req: NextRequest) {
   const target = req.nextUrl.searchParams.get("url");
-  const ua = req.nextUrl.searchParams.get("ua") || "VLC/3.0.20 LibVLC/3.0.20";
+  const ua = req.nextUrl.searchParams.get("ua") || "IPTVSmartersPro";
   const ref = req.nextUrl.searchParams.get("ref") || undefined;
 
   if (!target || !/^https?:\/\//i.test(target)) {

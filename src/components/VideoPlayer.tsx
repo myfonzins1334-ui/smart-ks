@@ -246,14 +246,18 @@ export function VideoPlayer({
     const tryCandidate = (idx: number, attempt = 0) => {
       if (cancelled) return;
       if (idx >= candidates.length) {
+        const isHttpTarget = url.toLowerCase().startsWith("http://");
+        const isWebBrowser = typeof window !== "undefined" && !window.smartKsDesktop;
         setStatusForUrl({
           key: url,
           notice: null,
           streamBadge: null,
           error:
-            candidates.length > 1
-              ? `All ${candidates.length} stream mirrors are currently offline.`
-              : "Channel stream is currently offline.",
+            isHttpTarget && isWebBrowser
+              ? "Stream blocked by provider (cloud IP or max active connections). Close other devices or open in Smart KS Desktop / Android app."
+              : candidates.length > 1
+                ? `All ${candidates.length} stream mirrors are currently offline (or max connections active).`
+                : "Channel stream is currently offline (or max connections active).",
         });
         if (autoSkipBroken && onNextChannel) {
           skipTimer = setTimeout(() => {

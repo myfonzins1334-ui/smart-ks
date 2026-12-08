@@ -1,5 +1,31 @@
 import type { Channel, ContentKind, ParsedPlaylistResponse } from "./types";
 
+function isSeparatorTitle(name: string): boolean {
+  const t = name.trim();
+  if (!t) return false;
+  // Matches non-playable provider divider rows like "====Shqiptare====", "--- SPORTS ---", "***** VIP *****"
+  return /^[\s=\-*#•·_+~<>|]{3,}.*[\s=\-*#•·_+~<>|]{3,}$/.test(t);
+}
+
+function deriveXtreamHlsFallback(rawUrl: string): string | null {
+  try {
+    const u = new URL(rawUrl);
+    // Pattern 1: http://host:port/user/pass/12345  or  .../user/pass/12345.ts
+    const m1 = u.pathname.match(/^\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
+    if (m1 && !["live", "movie", "series"].includes(m1[1].toLowerCase())) {
+      return `${u.origin}/live/${m1[1]}/${m1[2]}/${m1[3]}.m3u8`;
+    }
+    // Pattern 2: http://host:port/live/user/pass/12345.ts (or without extension)
+    const m2 = u.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
+    if (m2) {
+      return `${u.origin}/live/${m2[1]}/${m2[2]}/${m2[3]}.m3u8`;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
 function detectKind(url: string, group: string, name: string): ContentKind {
   const lowerUrl = url.toLowerCase();
   const lowerGroup = group.toLowerCase();
@@ -179,6 +205,10 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
       };
       const groupName = meta.group || "General";
       const displayName = meta.name || `Channel ${channels.length + 1}`;
+      if (isSeparatorTitle(displayName)) {
+        currentMeta = null;
+        continue;
+      }
       const kind = detectKind(parsedUrl.url, groupName, displayName);
       groupSet.add(groupName);
 
@@ -201,10 +231,12 @@ export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlayli
         continue;
       }
 
+      const hlsFallback = kind === "live" ? deriveXtreamHlsFallback(parsedUrl.url) : null;
       const item: Channel = {
         id: `ch-${channels.length + 1}`,
         name: displayName,
         url: parsedUrl.url,
+        backupUrls: hlsFallback && hlsFallback !== parsedUrl.url ? [hlsFallback] : undefined,
         logo: meta.logo,
         group: groupName,
         tvgId: meta.tvgId,

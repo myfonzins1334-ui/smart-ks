@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "1.8.0";
+const FALLBACK_VERSION = "1.8.1";
 const DEFAULT_NOTES =
-  "Ultra-low latency live streaming, faster channel zapping, parallel 5,000+ channel loading & live update notifications.";
+  "Auto M3U Plus categories & logos, separator filtering, Xtream HLS fallback, ultra-low latency & Update Now/Later alerts.";
 
 interface GitHubAsset {
   name: string;

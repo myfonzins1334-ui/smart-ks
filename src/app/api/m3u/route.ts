@@ -14,8 +14,8 @@ interface ParseRequestBody {
 
 async function fetchPlaylistWithFallback(targetUrl: string): Promise<string> {
   const userAgents = [
-    "SmartKS-Player/1.1 (Linux; Android TV)",
-    "VLC/3.0.20 LibVLC/3.0.20",
+    "IPTVSmartersPro",
+    "SmartKS-Player/1.8 (Linux; Android TV)",
     "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36",
   ];
 
@@ -36,7 +36,13 @@ async function fetchPlaylistWithFallback(targetUrl: string): Promise<string> {
         return await res.text();
       }
       lastStatus = res.status;
-      if (res.status !== 403 && res.status !== 406 && res.status !== 451) {
+      if (
+        res.status !== 403 &&
+        res.status !== 406 &&
+        res.status !== 451 &&
+        res.status !== 458 &&
+        res.status !== 459
+      ) {
         break;
       }
     } finally {
@@ -45,6 +51,21 @@ async function fetchPlaylistWithFallback(targetUrl: string): Promise<string> {
   }
 
   throw new Error(`Upstream playlist returned HTTP ${lastStatus || 502}.`);
+}
+
+function getUpgradedM3UPlusUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.pathname.toLowerCase().includes("get.php")) return null;
+    const typeParam = parsed.searchParams.get("type")?.toLowerCase();
+    if (typeParam === "m3u") {
+      parsed.searchParams.set("type", "m3u_plus");
+      return parsed.toString();
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return null;
 }
 
 export async function POST(req: NextRequest) {
@@ -64,7 +85,21 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Invalid M3U / M3U Plus URL." }, { status: 400 });
       }
 
-      rawM3U = await fetchPlaylistWithFallback(targetUrl);
+      const upgradedUrl =
+        body.sourceType === "m3u_url" ? getUpgradedM3UPlusUrl(targetUrl) : null;
+      if (upgradedUrl) {
+        try {
+          const plusText = await fetchPlaylistWithFallback(upgradedUrl);
+          if (plusText.includes("#EXTM3U") || plusText.includes("#EXTINF")) {
+            rawM3U = plusText;
+          }
+        } catch {
+          // Fall back silently to original URL
+        }
+      }
+      if (!rawM3U) {
+        rawM3U = await fetchPlaylistWithFallback(targetUrl);
+      }
     }
 
     if (!rawM3U.trim()) {

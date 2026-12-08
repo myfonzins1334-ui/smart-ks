@@ -31,7 +31,7 @@ const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
 const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
-const WEB_VERSION = "1.8.0";
+const WEB_VERSION = "1.8.1";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {

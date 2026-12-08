@@ -1,7 +1,7 @@
 {
   "name": "smart-ks-desktop",
   "productName": "Smart KS",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Smart KS — Minimalist Multi-Platform Media Player for macOS and Windows",
   "main": "main.js",
   "author": "Smart KS",

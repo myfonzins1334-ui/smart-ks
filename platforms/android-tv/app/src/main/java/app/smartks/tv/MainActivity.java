@@ -55,8 +55,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
     private static final String KEY_QUALITY = "quality_mode";
-    private static final int CURRENT_VERSION_CODE = 10800;
-    private static final String CURRENT_VERSION_NAME = "1.8.0";
+    private static final int CURRENT_VERSION_CODE = 10801;
+    private static final String CURRENT_VERSION_NAME = "1.8.1";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -501,7 +501,7 @@ public final class MainActivity extends AppCompatActivity {
                 .setKeepPostFor302Redirects(true)
                 .setConnectTimeoutMs(6000)
                 .setReadTimeoutMs(10000)
-                .setUserAgent("SmartKS-Android/1.8");
+                .setUserAgent("IPTVSmartersPro");
 
         defaultMediaSourceFactory = new DefaultMediaSourceFactory(httpFactory);
 
@@ -808,7 +808,7 @@ public final class MainActivity extends AppCompatActivity {
                     .setKeepPostFor302Redirects(true)
                     .setConnectTimeoutMs(6000)
                     .setReadTimeoutMs(10000)
-                    .setUserAgent(ch.userAgent.isEmpty() ? "SmartKS-Android/1.8" : ch.userAgent);
+                    .setUserAgent(ch.userAgent.isEmpty() ? "IPTVSmartersPro" : ch.userAgent);
 
             if (!ch.referer.isEmpty()) {
                 Map<String, String> headers = new HashMap<>();

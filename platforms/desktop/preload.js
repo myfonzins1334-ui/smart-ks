@@ -3,7 +3,7 @@ const { contextBridge, ipcRenderer } = require("electron");
 const proxyBaseUrl = ipcRenderer.sendSync("smartks:get-proxy-url") || "";
 
 contextBridge.exposeInMainWorld("smartKsDesktop", {
-  version: "1.8.0",
+  version: "1.8.1",
   platform: process.platform,
   proxyBaseUrl,
   getAutoUpdate: () => ipcRenderer.invoke("smartks:get-auto-update"),

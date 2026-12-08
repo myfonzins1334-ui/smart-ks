@@ -87,7 +87,7 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
   const client = parsed.protocol === "https:" ? https : http;
   const agent = parsed.protocol === "https:" ? httpsAgent : httpAgent;
   const headers = {
-    "User-Agent": ua || "VLC/3.0.20 LibVLC/3.0.20",
+    "User-Agent": ua || "IPTVSmartersPro",
     Accept: "*/*",
     Connection: "keep-alive",
   };
