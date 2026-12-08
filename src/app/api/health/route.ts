@@ -8,7 +8,7 @@ export async function GET() {
   return NextResponse.json({
     status: "ok",
     app: "Smart KS",
-    version: "2.0.0",
+    version: "2.0.1",
     persistentDb: isPersistentDbConfigured(),
     dbEnvKeys,
     timestamp: new Date().toISOString(),

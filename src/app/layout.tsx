@@ -39,6 +39,13 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
     >
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `if(location.hostname==="smart-ks-b7us.vercel.app"){location.replace("https://smart-ks.vercel.app"+location.pathname+location.search+location.hash);}`,
+          }}
+        />
+      </head>
       <body className="min-h-full flex flex-col bg-[#050507] text-zinc-100 selection:bg-white/15 selection:text-white">
         {children}
       </body>

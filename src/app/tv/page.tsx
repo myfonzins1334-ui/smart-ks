@@ -39,7 +39,7 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.0";
+const WEB_VERSION = "2.0.1";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {
@@ -103,7 +103,7 @@ export default function TVPlayerPage() {
   const [favorites, setFavorites] = useState<string[]>([]);
   const [liteMode, setLiteMode] = useState(false);
   const [autoUpdate, setAutoUpdate] = useState(true);
-  const [autoSkipBroken, setAutoSkipBroken] = useState(true);
+  const [autoSkipBroken, setAutoSkipBroken] = useState(false);
   const [qualityMode, setQualityMode] = useState<QualityMode>("efficient");
   const [streamFormat, setStreamFormat] = useState<StreamFormatMode>("auto");
   const [aspectMode, setAspectMode] = useState<AspectMode>("fit");

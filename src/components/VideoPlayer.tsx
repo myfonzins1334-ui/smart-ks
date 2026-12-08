@@ -186,8 +186,17 @@ export function VideoPlayer({
   const [muted, setMuted] = useState(false);
 
   const candidates = useMemo(() => {
+    const backups = backupUrls ?? [];
+    if (streamFormat === "auto" && looksLikeRawMpegTs(url)) {
+      // On Chromium/Electron/Smart TV, HLS (.m3u8) has per-segment retry & PTS hole recovery,
+      // making Xtream live TV dramatically more stable than unbroken raw .ts TCP streams.
+      const hlsMirror = backups.find((u) => u.toLowerCase().includes(".m3u8"));
+      if (hlsMirror) {
+        return Array.from(new Set([hlsMirror, url, ...backups].filter(Boolean)));
+      }
+    }
     const primary = rewriteXtreamFormat(url, streamFormat);
-    const list = [primary, url, ...(backupUrls ?? [])].filter(Boolean);
+    const list = [primary, url, ...backups].filter(Boolean);
     return Array.from(new Set(list));
   }, [url, backupUrls, streamFormat]);
 
@@ -204,6 +213,7 @@ export function VideoPlayer({
     let mpegtsPlayer: MpegtsPlayerLike | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let skipTimer: ReturnType<typeof setTimeout> | null = null;
+    let stallInterval: ReturnType<typeof setInterval> | null = null;
 
     const cleanupPlayers = () => {
       if (retryTimer) {
@@ -213,6 +223,10 @@ export function VideoPlayer({
       if (skipTimer) {
         clearTimeout(skipTimer);
         skipTimer = null;
+      }
+      if (stallInterval) {
+        clearInterval(stallInterval);
+        stallInterval = null;
       }
       if (hls) {
         hls.destroy();
@@ -253,18 +267,16 @@ export function VideoPlayer({
           { type: "mpegts", isLive: true, url: absoluteStreamUrl },
           {
             enableWorker: true,
-            enableStashBuffer: false,
-            stashInitialSize: 128 * 1024,
-            liveBufferLatencyChasing: true,
-            liveBufferLatencyMaxLatency: 1.2,
-            liveBufferLatencyMinRemain: 0.3,
+            enableStashBuffer: true, // Absorbs IPTV TCP packet bursts cleanly (zero stutter!)
+            stashInitialSize: 256 * 1024,
+            liveBufferLatencyChasing: false, // Never forcibly seeks/jumps mid-playback
             liveSync: true,
-            liveSyncTargetLatency: 0.5,
-            liveSyncMaxLatency: 1.5,
-            liveSyncPlaybackRate: 1.12,
+            liveSyncTargetLatency: 2.5, // Healthy cushion for 2-4s IPTV GOP keyframes
+            liveSyncMaxLatency: 6.0,
+            liveSyncPlaybackRate: 1.04, // Gentle 4% catch-up with zero audio distortion
             autoCleanupSourceBuffer: true,
-            autoCleanupMaxBackwardDuration: 6,
-            autoCleanupMinBackwardDuration: 3,
+            autoCleanupMaxBackwardDuration: 15,
+            autoCleanupMinBackwardDuration: 8,
           }
         ) as unknown as MpegtsPlayerLike;
         mpegtsPlayer = player;
@@ -277,6 +289,27 @@ export function VideoPlayer({
         if (p && typeof (p as Promise<void>).catch === "function") {
           (p as Promise<void>).catch(() => {});
         }
+
+        // Stall watchdog: if raw .ts freezes for >9s, reconnect smoothly
+        let lastTime = video.currentTime;
+        let stuckTicks = 0;
+        stallInterval = setInterval(() => {
+          if (cancelled || video.paused || video.ended) {
+            stuckTicks = 0;
+            lastTime = video.currentTime;
+            return;
+          }
+          if (Math.abs(video.currentTime - lastTime) < 0.05) {
+            stuckTicks += 1;
+            if (stuckTicks >= 3) {
+              stuckTicks = 0;
+              failOnce();
+            }
+          } else {
+            stuckTicks = 0;
+            lastTime = video.currentTime;
+          }
+        }, 3000);
       } catch {
         failOnce();
       }
@@ -316,17 +349,18 @@ export function VideoPlayer({
         }));
       }
 
-      // Anti-freeze fast reconnect: silently retry same mirror once after 650ms before failing over
+      // Anti-freeze stable reconnect: retry same stream up to 3 times with backoff before failing over
       const handleStreamDrop = () => {
         if (cancelled) return;
-        if (attempt < 1) {
+        if (attempt < 3) {
+          const nextAttempt = attempt + 1;
           setStatusForUrl((prev) => ({
             ...prev,
             key: url,
             error: null,
-            notice: "Reconnecting stream...",
+            notice: `Reconnecting stream (${nextAttempt}/3)...`,
           }));
-          retryTimer = setTimeout(() => tryCandidate(idx, attempt + 1), 650);
+          retryTimer = setTimeout(() => tryCandidate(idx, nextAttempt), nextAttempt * 1000);
         } else {
           tryCandidate(idx + 1, 0);
         }
@@ -354,16 +388,17 @@ export function VideoPlayer({
             }
             const fallbackHls = new Hls({
               enableWorker: true,
-              lowLatencyMode: true,
+              lowLatencyMode: false,
               startFragPrefetch: true,
-              liveSyncDurationCount: 1.5,
-              liveMaxLatencyDurationCount: 3.5,
-              maxLiveSyncPlaybackRate: 1.15,
-              maxBufferLength: 6,
-              maxMaxBufferLength: 14,
-              backBufferLength: 4,
-              manifestLoadingMaxRetry: 1,
-              fragLoadingMaxRetry: 1,
+              liveSyncDurationCount: 2.5,
+              liveMaxLatencyDurationCount: 6,
+              maxLiveSyncPlaybackRate: 1.05,
+              maxBufferLength: 16,
+              maxMaxBufferLength: 32,
+              backBufferLength: 10,
+              maxBufferHole: 0.8,
+              manifestLoadingMaxRetry: 2,
+              fragLoadingMaxRetry: 3,
             });
             hls = fallbackHls;
             fallbackHls.loadSource(streamUrl);
@@ -381,29 +416,30 @@ export function VideoPlayer({
         if (Hls.isSupported()) {
           const instance = new Hls({
             enableWorker: true,
-            lowLatencyMode: true, // Ultra-low live delay + LL-HLS partial segment support
-            startFragPrefetch: true, // Prefetch first video segment immediately for instant channel zap
-            startLevel: 0, // Instant sub-second first frame, then locks onto max-res efficient bitrate
+            lowLatencyMode: false, // Standard IPTV HLS stability: prevents 404/underrun micro-stutters
+            startFragPrefetch: true, // Fast channel start without sacrificing stability
+            startLevel: 0, // Instant first frame, then locks onto max-res efficient bitrate
             capLevelToPlayerSize: qualityMode !== "max",
-            abrEwmaDefaultEstimate: qualityMode === "saver" ? 1_200_000 : 2_600_000,
-            abrBandWidthFactor: 0.82,
-            abrBandWidthUpFactor: 0.72,
-            maxBufferLength: 6,
-            maxMaxBufferLength: 14,
-            maxBufferSize: 16 * 1000 * 1000,
-            backBufferLength: 4,
-            liveSyncDurationCount: 1.5, // Stay right on the live broadcast edge
-            liveMaxLatencyDurationCount: 3.5, // Auto catch-up if delayed
-            maxLiveSyncPlaybackRate: 1.15, // Smooth 1.15x catch-up with zero stutter
-            maxStarvationDelay: 1.5,
-            maxLoadingDelay: 1.5,
-            nudgeOffset: 0.15,
-            nudgeMaxRetry: 8,
-            fragLoadingTimeOut: 8000,
-            manifestLoadingTimeOut: 6000,
-            levelLoadingTimeOut: 6000,
-            fragLoadingMaxRetry: 3,
-            manifestLoadingMaxRetry: 2,
+            abrEwmaDefaultEstimate: qualityMode === "saver" ? 1_200_000 : 2_400_000,
+            abrBandWidthFactor: 0.78,
+            abrBandWidthUpFactor: 0.65,
+            maxBufferLength: 16,
+            maxMaxBufferLength: 32,
+            maxBufferSize: 32 * 1000 * 1000,
+            backBufferLength: 10,
+            liveSyncDurationCount: 2.5, // Broadcast-stable live cushion
+            liveMaxLatencyDurationCount: 6,
+            maxLiveSyncPlaybackRate: 1.05, // Silky 5% smooth catch-up (zero stutter)
+            maxBufferHole: 0.8, // Steps cleanly over IPTV PTS timestamp gaps
+            maxStarvationDelay: 4,
+            maxLoadingDelay: 4,
+            nudgeOffset: 0.2,
+            nudgeMaxRetry: 12,
+            fragLoadingTimeOut: 12000,
+            manifestLoadingTimeOut: 10000,
+            levelLoadingTimeOut: 10000,
+            fragLoadingMaxRetry: 5,
+            manifestLoadingMaxRetry: 4,
           });
           hls = instance;
           instance.loadSource(streamUrl);
@@ -432,7 +468,7 @@ export function VideoPlayer({
               key: url,
               error: null,
               notice: null,
-              streamBadge: mbps ? `${res} · ${mbps} · Low-Latency` : `${res} · Low-Latency`,
+              streamBadge: mbps ? `${res} · ${mbps} · Stable` : `${res} · Stable`,
             });
           });
 

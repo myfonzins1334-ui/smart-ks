@@ -85,19 +85,27 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
   }
 
   const client = parsed.protocol === "https:" ? https : http;
-  const agent = parsed.protocol === "https:" ? httpsAgent : httpAgent;
+  const isLikelyM3u8 = targetUrl.toLowerCase().split("?")[0].endsWith(".m3u8");
+  // Keep-alive pool for HLS chunks; clean dedicated socket for continuous raw .ts live streams
+  const agent = isLikelyM3u8 ? (parsed.protocol === "https:" ? httpsAgent : httpAgent) : false;
   const headers = {
     "User-Agent": ua || "IPTVSmartersPro",
     Accept: "*/*",
-    Connection: "keep-alive",
+    Connection: isLikelyM3u8 ? "keep-alive" : "close",
   };
   if (ref) headers["Referer"] = ref;
   if (req.headers.range) headers["Range"] = req.headers.range;
 
   const upstreamReq = client.get(
     targetUrl,
-    { headers, agent, timeout: 10000 },
+    { headers, agent, timeout: 15000 },
     (upstreamRes) => {
+      // Once headers arrive and streaming begins, disable connect timeout so long live streams never cut off
+      upstreamReq.setTimeout(0);
+      if (upstreamRes.socket) {
+        upstreamRes.socket.setNoDelay(true);
+      }
+
       const status = upstreamRes.statusCode || 200;
       if (status >= 300 && status < 400 && upstreamRes.headers.location) {
         upstreamRes.resume();
@@ -156,6 +164,9 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
 
       res.writeHead(status, respHeaders);
       upstreamRes.pipe(res);
+      upstreamRes.on("error", () => {
+        if (!res.writableEnded) res.end();
+      });
       res.on("close", () => {
         if (!res.writableEnded) {
           upstreamRes.destroy();
@@ -164,6 +175,10 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
       });
     }
   );
+
+  upstreamReq.on("timeout", () => {
+    upstreamReq.destroy(new Error("Upstream stream timeout"));
+  });
 
   upstreamReq.on("error", (err) => {
     if (!res.headersSent) {
@@ -213,6 +228,11 @@ function startLocalStreamProxy() {
 
       proxyStreamRequest(target, req, res, ua, ref, 0);
     });
+
+    // Disable Node 22 5-minute requestTimeout so continuous live IPTV streams play indefinitely!
+    localProxyServer.requestTimeout = 0;
+    localProxyServer.headersTimeout = 30000;
+    localProxyServer.keepAliveTimeout = 60000;
 
     localProxyServer.on("connection", (socket) => {
       socket.setNoDelay(true);

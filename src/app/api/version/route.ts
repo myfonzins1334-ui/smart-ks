@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "2.0.0";
+const FALLBACK_VERSION = "2.0.1";
 const DEFAULT_NOTES =
-  "Direct home-IP M3U engine (zero cloud IP blocks), 4K/HEVC fallback, Auto/HLS/TS & Screen Ratio switchers, and 1-9 remote zapping.";
+  "Broadcast-stable IPTV playback: zero-stutter MPEG-TS/HLS buffering, auto HLS priority on Xtream, unlimited live desktop proxy & ExoPlayer stability.";
 
 interface GitHubAsset {
   name: string;

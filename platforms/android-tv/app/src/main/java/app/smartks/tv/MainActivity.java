@@ -64,8 +64,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20000;
-    private static final String CURRENT_VERSION_NAME = "2.0.0";
+    private static final int CURRENT_VERSION_CODE = 20001;
+    private static final String CURRENT_VERSION_NAME = "2.0.1";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -599,17 +599,17 @@ public final class MainActivity extends AppCompatActivity {
                                 | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
                 );
 
-        // Ultra-low latency & instant zapping buffer tuned for fast start + 1GB RAM TV boxes
+        // Broadcast-stable live IPTV buffer (fast 1.2s start, 4s-15s cushion = zero micro-stutters even on 4K/1GB RAM)
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(1500, 8000, 400, 1000)
+                .setBufferDurationsMs(4000, 15000, 1200, 2500)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
 
         DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(true)
                 .setKeepPostFor302Redirects(true)
-                .setConnectTimeoutMs(6000)
-                .setReadTimeoutMs(10000)
+                .setConnectTimeoutMs(10000)
+                .setReadTimeoutMs(20000)
                 .setUserAgent("IPTVSmartersPro");
 
         defaultMediaSourceFactory = new DefaultMediaSourceFactory(httpFactory, sharedExtractorsFactory);
@@ -650,11 +650,11 @@ public final class MainActivity extends AppCompatActivity {
                             ? ch.backupUrls.get(currentBackupAttempt)
                             : ch.url;
 
-                    // Fast anti-freeze silent reconnect up to 2 times before switching mirrors
-                    if (currentReconnectAttempt < 2) {
+                    // Smooth anti-freeze reconnect up to 3 times before switching mirrors
+                    if (currentReconnectAttempt < 3) {
                         currentReconnectAttempt++;
-                        long backoffMs = currentReconnectAttempt * 600L;
-                        tvPlayerStatus.setText("Reconnecting (" + currentReconnectAttempt + "/2)...");
+                        long backoffMs = currentReconnectAttempt * 1000L;
+                        tvPlayerStatus.setText("Reconnecting (" + currentReconnectAttempt + "/3)...");
                         showBannerTemporary();
                         mainHandler.postDelayed(() -> startExoPlayback(ch, activeUrl), backoffMs);
                         return;
@@ -929,8 +929,8 @@ public final class MainActivity extends AppCompatActivity {
             DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)
                     .setKeepPostFor302Redirects(true)
-                    .setConnectTimeoutMs(6000)
-                    .setReadTimeoutMs(10000)
+                    .setConnectTimeoutMs(10000)
+                    .setReadTimeoutMs(20000)
                     .setUserAgent(ch.userAgent.isEmpty() ? "IPTVSmartersPro" : ch.userAgent);
 
             if (!ch.referer.isEmpty()) {
@@ -947,11 +947,11 @@ public final class MainActivity extends AppCompatActivity {
                 .setUri(streamUrl)
                 .setLiveConfiguration(
                         new MediaItem.LiveConfiguration.Builder()
-                                .setTargetOffsetMs(1500)
-                                .setMinOffsetMs(500)
-                                .setMaxOffsetMs(3500)
-                                .setMinPlaybackSpeed(0.97f)
-                                .setMaxPlaybackSpeed(1.08f)
+                                .setTargetOffsetMs(3000)
+                                .setMinOffsetMs(1500)
+                                .setMaxOffsetMs(7000)
+                                .setMinPlaybackSpeed(0.98f)
+                                .setMaxPlaybackSpeed(1.04f)
                                 .build()
                 )
                 .build();
