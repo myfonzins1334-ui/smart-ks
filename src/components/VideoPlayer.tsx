@@ -61,7 +61,7 @@ function buildProxiedUrl(
     typeof window !== "undefined" && window.location.protocol === "https:";
   if (isHttpsPage && rawUrl.toLowerCase().startsWith("http://")) {
     return {
-      url: `/api/stream?${params.toString()}`,
+      url: `${window.location.origin}/api/stream?${params.toString()}`,
       via: "cloud",
     };
   }
@@ -202,16 +202,26 @@ export function VideoPlayer({
     };
 
     const startMpegTs = async (streamUrl: string, onFail: () => void) => {
+      let failed = false;
+      const failOnce = () => {
+        if (failed || cancelled) return;
+        failed = true;
+        onFail();
+      };
       try {
         const mod = await getMpegtsModule();
         const mpegts = mod.default;
         if (cancelled || !mpegts.isSupported()) {
-          onFail();
+          failOnce();
           return;
         }
         cleanupPlayers();
+        const absoluteStreamUrl =
+          typeof window !== "undefined"
+            ? new URL(streamUrl, window.location.href).toString()
+            : streamUrl;
         const player = mpegts.createPlayer(
-          { type: "mpegts", isLive: true, url: streamUrl },
+          { type: "mpegts", isLive: true, url: absoluteStreamUrl },
           {
             enableWorker: true,
             enableStashBuffer: false,
@@ -231,7 +241,7 @@ export function VideoPlayer({
         mpegtsPlayer = player;
         player.attachMediaElement(video);
         player.on(mpegts.Events.ERROR, () => {
-          if (!cancelled) onFail();
+          failOnce();
         });
         player.load();
         const p = player.play();
@@ -239,7 +249,7 @@ export function VideoPlayer({
           (p as Promise<void>).catch(() => {});
         }
       } catch {
-        onFail();
+        failOnce();
       }
     };
 
@@ -323,6 +333,8 @@ export function VideoPlayer({
               maxBufferLength: 6,
               maxMaxBufferLength: 14,
               backBufferLength: 4,
+              manifestLoadingMaxRetry: 1,
+              fragLoadingMaxRetry: 1,
             });
             hls = fallbackHls;
             fallbackHls.loadSource(streamUrl);
@@ -408,7 +420,7 @@ export function VideoPlayer({
               const params = new URLSearchParams({ url: rawTarget });
               if (userAgent) params.set("ua", userAgent);
               if (referer) params.set("ref", referer);
-              startStream(`/api/stream?${params.toString()}`, false);
+              startStream(`${window.location.origin}/api/stream?${params.toString()}`, false);
               return;
             }
 

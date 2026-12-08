@@ -47,7 +47,7 @@ export function Logo({ size = 30, showWordmark = true, className = "" }: LogoPro
       </svg>
 
       {showWordmark && (
-        <span className="text-[15px] font-semibold tracking-[-0.02em] text-zinc-100">
+        <span className="whitespace-nowrap shrink-0 text-[15px] font-semibold tracking-[-0.02em] text-zinc-100">
           Smart <span className="text-zinc-400 font-medium">KS</span>
         </span>
       )}
