@@ -104,7 +104,17 @@ function rewriteM3U8(manifest, baseUrl, proxyPrefix, ua, ref) {
     .join("\n");
 }
 
-function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0, cookieJar = "", keepAliveHint = false) {
+function proxyStreamRequest(
+  targetUrl,
+  req,
+  res,
+  ua,
+  ref,
+  hops = 0,
+  cookieJar = "",
+  keepAliveHint = false,
+  retried458 = false
+) {
   if (hops > 6) {
     res.writeHead(502, { "Access-Control-Allow-Origin": "*" });
     res.end("Too many redirects");
@@ -155,6 +165,16 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0, cookieJar = 
           : cookieJar;
 
       const status = upstreamRes.statusCode || 200;
+      if (status === 458 && !retried458 && !req.destroyed && !res.writableEnded) {
+        upstreamRes.resume();
+        const retryTimer = setTimeout(() => {
+          if (!req.destroyed && !res.writableEnded) {
+            proxyStreamRequest(targetUrl, req, res, ua, ref, hops, nextCookie, useKeepAlive, true);
+          }
+        }, 650);
+        res.once("close", () => clearTimeout(retryTimer));
+        return;
+      }
       if (status >= 300 && status < 400 && upstreamRes.headers.location) {
         upstreamRes.resume();
         let nextUrl;
@@ -163,7 +183,7 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0, cookieJar = 
         } catch {
           nextUrl = upstreamRes.headers.location;
         }
-        proxyStreamRequest(nextUrl, req, res, ua, ref, hops + 1, nextCookie, useKeepAlive);
+        proxyStreamRequest(nextUrl, req, res, ua, ref, hops + 1, nextCookie, useKeepAlive, retried458);
         return;
       }
 
@@ -700,7 +720,7 @@ async function fetchM3uFromHomeIp(rawUrl) {
       }
     } catch (upErr) {
       const msg = upErr instanceof Error ? upErr.message : String(upErr || "");
-      if (/\bHTTP\s+(401|403|404|405|458|459|511|512)\b/.test(msg)) {
+      if (/\bHTTP\s+(401|403|404|405|458|459|511|512|513)\b/.test(msg)) {
         throw upErr;
       }
       // Fall back to exact URL

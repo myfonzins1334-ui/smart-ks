@@ -36,7 +36,7 @@ export function normalizeXtreamLiveUrl(rawUrl: string): string {
     // Pattern: http://host:port/live/user/pass/12345 (missing .ts/.m3u8 triggers HTTP 512 on CDN PROXY SERVICE)
     const m = u.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)$/i);
     if (m) {
-      return `${u.origin}/live/${m[1]}/${m[2]}/${m[3]}.ts`;
+      return `${u.origin}/live/${m[1]}/${m[2]}/${m[3]}.ts${u.search}`;
     }
   } catch {
     // ignore
@@ -70,12 +70,12 @@ export function deriveXtreamHlsFallback(rawUrl: string): string | null {
     // Pattern 1: http://host:port/user/pass/12345  or  .../user/pass/12345.ts
     const m1 = u.pathname.match(/^\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
     if (m1 && !["live", "movie", "series"].includes(m1[1].toLowerCase())) {
-      return `${u.origin}/live/${m1[1]}/${m1[2]}/${m1[3]}.m3u8`;
+      return `${u.origin}/live/${m1[1]}/${m1[2]}/${m1[3]}.m3u8${u.search}`;
     }
     // Pattern 2: http://host:port/live/user/pass/12345.ts (or without extension)
     const m2 = u.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
     if (m2) {
-      return `${u.origin}/live/${m2[1]}/${m2[2]}/${m2[3]}.m3u8`;
+      return `${u.origin}/live/${m2[1]}/${m2[2]}/${m2[3]}.m3u8${u.search}`;
     }
   } catch {
     // ignore

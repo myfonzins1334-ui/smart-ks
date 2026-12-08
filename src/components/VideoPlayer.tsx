@@ -31,14 +31,14 @@ function rewriteXtreamFormat(rawUrl: string, format: StreamFormatMode): string {
     const mLive = u.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.(ts|m3u8))?$/i);
     if (mLive) {
       return format === "hls"
-        ? `${u.origin}/live/${mLive[1]}/${mLive[2]}/${mLive[3]}.m3u8`
-        : `${u.origin}/live/${mLive[1]}/${mLive[2]}/${mLive[3]}.ts`;
+        ? `${u.origin}/live/${mLive[1]}/${mLive[2]}/${mLive[3]}.m3u8${u.search}`
+        : `${u.origin}/live/${mLive[1]}/${mLive[2]}/${mLive[3]}.ts${u.search}`;
     }
     const mRoot = u.pathname.match(/^\/([^/]+)\/([^/]+)\/(\d+)(?:\.ts)?$/i);
     if (mRoot && !["live", "movie", "series"].includes(mRoot[1].toLowerCase())) {
       return format === "hls"
-        ? `${u.origin}/live/${mRoot[1]}/${mRoot[2]}/${mRoot[3]}.m3u8`
-        : `${u.origin}/${mRoot[1]}/${mRoot[2]}/${mRoot[3]}`;
+        ? `${u.origin}/live/${mRoot[1]}/${mRoot[2]}/${mRoot[3]}.m3u8${u.search}`
+        : `${u.origin}/${mRoot[1]}/${mRoot[2]}/${mRoot[3]}${u.search}`;
     }
   } catch {
     // ignore
@@ -66,6 +66,17 @@ function getMpegtsModule() {
   return mpegtsModPromise;
 }
 
+function buildCloudStreamUrl(
+  rawUrl: string,
+  userAgent?: string,
+  referer?: string
+): string {
+  const params = new URLSearchParams({ url: rawUrl });
+  if (userAgent) params.set("ua", userAgent);
+  if (referer) params.set("ref", referer);
+  return `${window.location.origin}/api/stream?${params.toString()}`;
+}
+
 function buildProxiedUrl(
   rawUrl: string,
   userAgent?: string,
@@ -89,7 +100,7 @@ function buildProxiedUrl(
     typeof window !== "undefined" && window.location.protocol === "https:";
   if (isHttpsPage && rawUrl.toLowerCase().startsWith("http://")) {
     return {
-      url: `${window.location.origin}/api/stream?${params.toString()}`,
+      url: buildCloudStreamUrl(rawUrl, userAgent, referer),
       via: "cloud",
     };
   }
@@ -160,7 +171,7 @@ function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeo
     autoStartLoad: false,
     enableWorker: !isSafariBrowser(),
     lowLatencyMode: false, // Standard IPTV HLS stability: prevents 404/underrun micro-stutters
-    startFragPrefetch: true, // Fast channel start without sacrificing stability
+    startFragPrefetch: false, // Prevents downloading 2 segments concurrently on max_connections=1 IPTV lines!
     startLevel: mode === "saver" ? 0 : -1,
     capLevelToPlayerSize: mode === "saver",
     abrEwmaDefaultEstimate:
@@ -171,8 +182,8 @@ function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeo
     maxMaxBufferLength: 48,
     maxBufferSize: 100 * 1000 * 1000, // 100 MB buffer handles 4K / 60fps streams without truncation
     backBufferLength: 10,
-    liveSyncDurationCount: 4, // Safe live cushion behind long 10s IPTV segments
-    liveMaxLatencyDurationCount: 9,
+    liveSyncDurationCount: 2, // Fast 1-2 segment startup cushion without 40s zapping stall
+    liveMaxLatencyDurationCount: 6,
     maxLiveSyncPlaybackRate: 1.01, // Clean 60Hz VSync lock without micro-judder
     highBufferWatchdogPeriod: 2,
     maxBufferHole: 1.2, // Steps cleanly over IPTV PTS timestamp gaps
@@ -180,11 +191,11 @@ function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeo
     maxLoadingDelay: 4,
     nudgeOffset: 0.25,
     nudgeMaxRetry: 15,
-    fragLoadingTimeOut: 28000,
-    manifestLoadingTimeOut: 15000,
-    levelLoadingTimeOut: 15000,
-    fragLoadingMaxRetry: 4,
-    manifestLoadingMaxRetry: 2,
+    fragLoadingTimeOut: 22000,
+    manifestLoadingTimeOut: 14000,
+    levelLoadingTimeOut: 14000,
+    fragLoadingMaxRetry: 2,
+    manifestLoadingMaxRetry: 1,
   };
 }
 
@@ -205,9 +216,9 @@ function startHlsAtSafeBoundary(
   const frags = details?.fragments;
   const segDur = details?.averagetargetduration || details?.targetduration || 0;
   let startPos = -1;
-  if (details?.live && frags && frags.length >= 4 && segDur >= 6) {
-    // Align to the start of a complete ~30s-behind segment so 10s chunks buffer fully before play
-    startPos = frags[Math.max(0, frags.length - 4)].start;
+  if (details?.live && frags && frags.length >= 2 && segDur >= 6) {
+    // Align 1 complete segment behind live edge (cuts zapping wait in half vs -4 & avoids stale 403 segments)
+    startPos = frags[Math.max(0, frags.length - 2)].start;
   }
   instance.startLoad(startPos);
 }
@@ -312,6 +323,7 @@ export function VideoPlayer({
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const hasMountedStreamRef = useRef(false);
   const [statusForUrl, setStatusForUrl] = useState<{
     key: string;
     error: string | null;
@@ -326,14 +338,10 @@ export function VideoPlayer({
     const rawBackups = backupUrls ?? [];
     const backups =
       derivedHls && !rawBackups.includes(derivedHls) ? [...rawBackups, derivedHls] : rawBackups;
-    const isDesktopApp =
-      typeof window !== "undefined" && Boolean(window.smartKsDesktop?.proxyBaseUrl);
     if (streamFormat === "auto" && looksLikeRawMpegTs(normalizedUrl)) {
-      if (isDesktopApp) {
-        // Desktop Home-IP: raw .ts starts in <1s with a 13s burst buffer and zero segment-edge stalls
-        return Array.from(new Set([normalizedUrl, ...backups].filter(Boolean)));
-      }
-      // HTTPS Web Browser: prefer segment-aligned HLS (.m3u8) first to avoid cloud proxy 300s TS cuts
+      // Both Web & Desktop: prefer HLS (.m3u8) first because Hls.js transmuxes MP2/MP3/AAC seamlessly
+      // into ISO-BMFF MSE (unlike raw mpegts.js which crashes Chrome SourceBuffer on MP2 broadcast audio),
+      // while keeping raw .ts immediately next as backup if a server omits HLS.
       const hlsMirror = backups.find((u) => u.toLowerCase().includes(".m3u8"));
       if (hlsMirror) {
         return Array.from(new Set([hlsMirror, normalizedUrl, ...backups].filter(Boolean)));
@@ -357,18 +365,11 @@ export function VideoPlayer({
     let mpegtsPlayer: MpegtsPlayerLike | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let skipTimer: ReturnType<typeof setTimeout> | null = null;
+    let zapSettleTimer: ReturnType<typeof setTimeout> | null = null;
     let stallInterval: ReturnType<typeof setInterval> | null = null;
     let fpsTimer: ReturnType<typeof setTimeout> | null = null;
     let lastHttpErrorCode = 0;
-    const lockedHosts = new Set<string>();
-
-    const getHostKey = (raw: string): string => {
-      try {
-        return new URL(raw).host.toLowerCase();
-      } catch {
-        return raw;
-      }
-    };
+    const lockedTargets = new Set<string>();
 
     window.smartKsDesktop?.setPlaybackActive?.(true);
 
@@ -441,7 +442,12 @@ export function VideoPlayer({
       }
     };
 
-    const startMpegTs = async (streamUrl: string, onFail: () => void) => {
+    const startMpegTs = async (
+      streamUrl: string,
+      rawTarget: string,
+      canRetryWithCloudProxy: boolean,
+      onFail: () => void
+    ) => {
       let failed = false;
       const failOnce = () => {
         if (failed || cancelled) return;
@@ -466,6 +472,12 @@ export function VideoPlayer({
           createMpegtsConfig(useWorker)
         ) as unknown as MpegtsPlayerLike;
         mpegtsPlayer = player;
+        // Immediate fail-fast if Chromium SourceBuffer rejects MP2 / AC3 / incompatible codec
+        video.onerror = () => {
+          if (cancelled || failed) return;
+          failed = true;
+          onFail();
+        };
         player.attachMediaElement(video);
         player.on(mpegts.Events.MEDIA_INFO, (info: unknown) => {
           if (cancelled || !info || typeof info !== "object") return;
@@ -498,6 +510,21 @@ export function VideoPlayer({
           } else if (typeof errType === "string" && /NetworkError/i.test(errType)) {
             lastHttpErrorCode = lastHttpErrorCode || 0;
           }
+          if (
+            canRetryWithCloudProxy &&
+            lastHttpErrorCode === 0 &&
+            typeof errType === "string" &&
+            /NetworkError/i.test(errType)
+          ) {
+            failed = true;
+            void startMpegTs(
+              buildCloudStreamUrl(rawTarget, userAgent, referer),
+              rawTarget,
+              false,
+              onFail
+            );
+            return;
+          }
           failOnce();
         });
         player.load();
@@ -506,11 +533,25 @@ export function VideoPlayer({
           (p as Promise<void>).catch(() => {});
         }
 
-        // Stall watchdog: if raw .ts freezes for >9s, reconnect smoothly
+        // Stall & decode-crash watchdog: if raw .ts errors or freezes for >9s, reconnect smoothly
         let lastTime = video.currentTime;
         let stuckTicks = 0;
+        let bootTicks = 0;
         stallInterval = setInterval(() => {
-          if (cancelled || video.paused || video.ended) {
+          if (cancelled) return;
+          if (video.error) {
+            failOnce();
+            return;
+          }
+          if (video.readyState === 0 && video.videoWidth === 0) {
+            bootTicks += 1;
+            if (bootTicks >= 4) {
+              bootTicks = 0;
+              failOnce();
+            }
+            return;
+          }
+          if (video.paused || video.ended) {
             stuckTicks = 0;
             lastTime = video.currentTime;
             return;
@@ -534,7 +575,7 @@ export function VideoPlayer({
     const tryCandidate = (startIdx: number, attempt = 0) => {
       if (cancelled) return;
       let idx = startIdx;
-      while (idx < candidates.length && lockedHosts.has(getHostKey(candidates[idx]))) {
+      while (idx < candidates.length && lockedTargets.has(candidates[idx])) {
         idx += 1;
       }
       if (idx >= candidates.length) {
@@ -592,18 +633,18 @@ export function VideoPlayer({
         }));
       }
 
-      // Single 750ms grace retry on transient HTTP 458 (fast channel zap on max_connections=1 lines);
-      // fail over fast on all other explicit provider/shield/auth codes.
+      // Up to 2 gentle grace retries on transient HTTP 458 (fast channel zap on max_connections=1 lines);
+      // lock only the failing target URL (never the entire host, so .ts <-> .m3u8 failover stays intact).
       const handleStreamDrop = () => {
         if (cancelled) return;
-        const isTransientZapLock = lastHttpErrorCode === 458 && attempt === 0;
+        const isTransientZapLock = lastHttpErrorCode === 458 && attempt < 2;
         const isHardReject =
           !isTransientZapLock &&
           [401, 403, 404, 405, 458, 459, 511, 512, 513, 551].includes(lastHttpErrorCode);
-        if (!isTransientZapLock && [401, 403, 458, 459, 511, 513].includes(lastHttpErrorCode)) {
-          lockedHosts.add(getHostKey(rawTarget));
+        if (!isTransientZapLock && [401, 403, 404, 405, 511, 512, 513].includes(lastHttpErrorCode)) {
+          lockedTargets.add(rawTarget);
         }
-        const maxRetries = isTransientZapLock ? 1 : isHardReject ? 0 : 2;
+        const maxRetries = isTransientZapLock ? 2 : isHardReject ? 0 : 2;
         if (attempt < maxRetries) {
           const nextAttempt = attempt + 1;
           setStatusForUrl((prev) => ({
@@ -617,7 +658,7 @@ export function VideoPlayer({
           }));
           retryTimer = setTimeout(
             () => tryCandidate(idx, nextAttempt),
-            lastHttpErrorCode === 458 ? 750 : nextAttempt * 900
+            lastHttpErrorCode === 458 ? nextAttempt * 900 : nextAttempt * 900
           );
         } else {
           retryTimer = setTimeout(() => tryCandidate(idx + 1, 0), isHardReject ? 350 : 200);
@@ -630,6 +671,8 @@ export function VideoPlayer({
 
         let lastMediaRecoverAt = 0;
         let mediaRecoverCount = 0;
+        let videoErrRecoverCount = 0;
+        let fragErrorStreak = 0;
         const lower = rawTarget.toLowerCase().split("?")[0];
         const isVodPath = /\/(movie|series)\//i.test(lower) && !lower.endsWith(".m3u8");
         const isDirectFile = /\.(mp4|mkv|webm|mov|m4v|avi|flv)$/.test(lower) || isVodPath;
@@ -643,7 +686,12 @@ export function VideoPlayer({
 
         if (isDirectFile) {
           video.onerror = () => {
-            if (!cancelled) handleStreamDrop();
+            if (cancelled) return;
+            if (canRetryWithCloudProxy) {
+              startStream(buildCloudStreamUrl(rawTarget, userAgent, referer), false);
+              return;
+            }
+            handleStreamDrop();
           };
           video.src = streamUrl;
           video.play().catch(() => {});
@@ -651,7 +699,7 @@ export function VideoPlayer({
         }
 
         if (looksLikeRawMpegTs(rawTarget)) {
-          void startMpegTs(streamUrl, handleStreamDrop);
+          void startMpegTs(streamUrl, rawTarget, canRetryWithCloudProxy, handleStreamDrop);
           return;
         }
 
@@ -660,6 +708,66 @@ export function VideoPlayer({
           hls = instance;
           instance.loadSource(streamUrl);
           instance.attachMedia(video);
+
+          // Catch Chromium <video> decode errors (e.g. PIPELINE_ERROR_DECODE) instead of freezing silently!
+          video.onerror = () => {
+            if (cancelled) return;
+            const now = Date.now();
+            if (videoErrRecoverCount < 2 && now - lastMediaRecoverAt > 2000) {
+              lastMediaRecoverAt = now;
+              videoErrRecoverCount += 1;
+              mediaRecoverCount += 1;
+              try {
+                if (videoErrRecoverCount === 1) instance.swapAudioCodec();
+                instance.recoverMediaError();
+                return;
+              } catch {
+                // fall through to backup mirror / error UI
+              }
+            }
+            handleStreamDrop();
+          };
+
+          // Universal startup & playback stall watchdog (covers dead manifests, chunk loops, & paused decode hangs)
+          let lastHlsTime = video.currentTime;
+          let hlsStuckTicks = 0;
+          let bootStuckTicks = 0;
+          if (stallInterval) clearInterval(stallInterval);
+          stallInterval = setInterval(() => {
+            if (cancelled) return;
+            if (video.error) {
+              handleStreamDrop();
+              return;
+            }
+            if (video.readyState === 0 && video.videoWidth === 0) {
+              bootStuckTicks += 1;
+              if (bootStuckTicks >= 5) {
+                bootStuckTicks = 0;
+                handleStreamDrop();
+              }
+              return;
+            }
+            bootStuckTicks = 0;
+            if (video.paused || video.ended || video.readyState >= 3) {
+              hlsStuckTicks = 0;
+              lastHlsTime = video.currentTime;
+              return;
+            }
+            if (Math.abs(video.currentTime - lastHlsTime) < 0.05) {
+              hlsStuckTicks += 1;
+              if (hlsStuckTicks >= 4) {
+                hlsStuckTicks = 0;
+                handleStreamDrop();
+              }
+            } else {
+              hlsStuckTicks = 0;
+              lastHlsTime = video.currentTime;
+            }
+          }, 3000);
+
+          instance.on(Hls.Events.FRAG_BUFFERED, () => {
+            fragErrorStreak = 0;
+          });
 
           instance.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
             const screenH =
@@ -679,27 +787,6 @@ export function VideoPlayer({
             startHlsAtSafeBoundary(instance, data.levels, optimal);
             video.play().catch(() => {});
             scheduleFpsProbe();
-
-            let lastHlsTime = video.currentTime;
-            let hlsStuckTicks = 0;
-            if (stallInterval) clearInterval(stallInterval);
-            stallInterval = setInterval(() => {
-              if (cancelled || video.paused || video.ended || video.readyState >= 3) {
-                hlsStuckTicks = 0;
-                lastHlsTime = video.currentTime;
-                return;
-              }
-              if (Math.abs(video.currentTime - lastHlsTime) < 0.05) {
-                hlsStuckTicks += 1;
-                if (hlsStuckTicks >= 4) {
-                  hlsStuckTicks = 0;
-                  handleStreamDrop();
-                }
-              } else {
-                hlsStuckTicks = 0;
-                lastHlsTime = video.currentTime;
-              }
-            }, 3000);
           });
 
           instance.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
@@ -720,7 +807,23 @@ export function VideoPlayer({
 
           instance.on(Hls.Events.ERROR, (_event, data) => {
             captureHlsHttpCode(data);
-            if (!data.fatal || cancelled) return;
+            if (cancelled) return;
+
+            const respCode = (data as { response?: { code?: number } }).response?.code || 0;
+            if (!data.fatal && data.type === Hls.ErrorTypes.NETWORK_ERROR && respCode >= 400) {
+              fragErrorStreak += 1;
+              if (fragErrorStreak >= 2) {
+                try {
+                  instance.stopLoad();
+                } catch {
+                  // ignore
+                }
+                handleStreamDrop();
+                return;
+              }
+            }
+
+            if (!data.fatal) return;
 
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
               const now = Date.now();
@@ -736,14 +839,11 @@ export function VideoPlayer({
             }
 
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR && canRetryWithCloudProxy) {
-              const params = new URLSearchParams({ url: rawTarget });
-              if (userAgent) params.set("ua", userAgent);
-              if (referer) params.set("ref", referer);
-              startStream(`${window.location.origin}/api/stream?${params.toString()}`, false);
+              startStream(buildCloudStreamUrl(rawTarget, userAgent, referer), false);
               return;
             }
 
-            // Never feed an .m3u8 manifest URL into mpegts.js; on Safari try native AVFoundation HLS before failing over
+            // Fail over cleanly to .ts / backup mirror when HLS fails (or Safari native HLS on .m3u8)
             if (isLikelyM3u8Url(rawTarget)) {
               if (
                 isSafariBrowser() &&
@@ -760,9 +860,12 @@ export function VideoPlayer({
               return;
             }
 
-            void startMpegTs(streamUrl, handleStreamDrop);
+            void startMpegTs(streamUrl, rawTarget, canRetryWithCloudProxy, handleStreamDrop);
           });
         } else {
+          video.onerror = () => {
+            if (!cancelled) handleStreamDrop();
+          };
           video.src = streamUrl;
           video.play().catch(() => {});
         }
@@ -772,10 +875,25 @@ export function VideoPlayer({
       startStream(resolved.url, resolved.via === "direct");
     };
 
-    tryCandidate(0, 0);
+    const startInitialStream = () => {
+      hasMountedStreamRef.current = true;
+      tryCandidate(0, 0);
+    };
+
+    if (hasMountedStreamRef.current) {
+      // Allow previous channel's TCP socket/proxy stream 220ms to close before claiming max_connections=1 slot,
+      // and skip opening intermediate channels during rapid Up/Down zapping!
+      zapSettleTimer = setTimeout(startInitialStream, 220);
+    } else {
+      startInitialStream();
+    }
 
     return () => {
       cancelled = true;
+      if (zapSettleTimer) {
+        clearTimeout(zapSettleTimer);
+        zapSettleTimer = null;
+      }
       window.smartKsDesktop?.setPlaybackActive?.(false);
       cleanupPlayers();
       video.removeAttribute("src");

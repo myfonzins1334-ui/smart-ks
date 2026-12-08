@@ -44,7 +44,7 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.7";
+const WEB_VERSION = "2.0.8";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {

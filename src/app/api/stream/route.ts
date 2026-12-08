@@ -18,11 +18,13 @@ function rewriteM3U8(
   baseUrl: string,
   proxyPrefix: string,
   ua?: string,
-  ref?: string
+  ref?: string,
+  cookie?: string
 ): string {
   const extra = new URLSearchParams();
   if (ua) extra.set("ua", ua);
   if (ref) extra.set("ref", ref);
+  if (cookie) extra.set("ck", cookie);
   const extraStr = extra.toString() ? `&${extra.toString()}` : "";
 
   const wrap = (rawRef: string): string => {
@@ -47,13 +49,37 @@ function rewriteM3U8(
     .join("\n");
 }
 
+function collectSetCookies(headers: Headers, existing: string): string {
+  const jar = new Map<string, string>();
+  for (const part of existing.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) jar.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim());
+  }
+  const rawList =
+    typeof (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie === "function"
+      ? (headers as Headers & { getSetCookie: () => string[] }).getSetCookie()
+      : headers.get("set-cookie")
+        ? [headers.get("set-cookie") as string]
+        : [];
+  for (const item of rawList) {
+    const pair = item.split(";")[0]?.trim() || "";
+    const idx = pair.indexOf("=");
+    if (idx > 0) jar.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+  }
+  return Array.from(jar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
 async function fetchWithRedirects(
   initialUrl: string,
   baseHeaders: Record<string, string>,
-  signal: AbortSignal
-): Promise<{ response: Response; finalUrl: string }> {
+  signal: AbortSignal,
+  method = "GET",
+  initialCookie = ""
+): Promise<{ response: Response; finalUrl: string; cookieJar: string }> {
   let currentUrl = initialUrl;
-  let cookieJar = "";
+  let cookieJar = initialCookie;
 
   for (let hop = 0; hop < 6; hop++) {
     const parsed = new URL(currentUrl);
@@ -65,15 +91,13 @@ async function fetchWithRedirects(
     if (cookieJar) reqHeaders["Cookie"] = cookieJar;
 
     const res = await fetch(currentUrl, {
+      method,
       headers: reqHeaders,
       redirect: "manual",
       signal,
     });
 
-    const setCookie = res.headers.get("set-cookie");
-    if (setCookie) {
-      cookieJar = setCookie.split(";")[0];
-    }
+    cookieJar = collectSetCookies(res.headers, cookieJar);
 
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
@@ -82,21 +106,56 @@ async function fetchWithRedirects(
       } catch {
         // ignore cancel error
       }
-      if (!loc) return { response: res, finalUrl: currentUrl };
+      if (!loc) return { response: res, finalUrl: currentUrl, cookieJar };
       currentUrl = new URL(loc, currentUrl).toString();
       continue;
     }
 
-    return { response: res, finalUrl: currentUrl };
+    return { response: res, finalUrl: currentUrl, cookieJar };
   }
 
   throw new Error("Too many stream redirects.");
 }
 
+async function waitAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) throw new Error("Client aborted");
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error("Client aborted"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function OPTIONS() {
+  return new NextResponse(null, {
+    status: 204,
+    headers: {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "Access-Control-Allow-Headers": "Range, Content-Type",
+    },
+  });
+}
+
+export async function HEAD(req: NextRequest) {
+  return handleProxy(req, "HEAD");
+}
+
 export async function GET(req: NextRequest) {
+  return handleProxy(req, "GET");
+}
+
+async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
   const target = req.nextUrl.searchParams.get("url");
   const ua = req.nextUrl.searchParams.get("ua") || "IPTVSmartersPro";
   const ref = req.nextUrl.searchParams.get("ref") || undefined;
+  const incomingCookie = req.nextUrl.searchParams.get("ck") || "";
 
   if (!target || !/^https?:\/\//i.test(target)) {
     return NextResponse.json({ error: "Invalid stream URL." }, { status: 400 });
@@ -129,11 +188,31 @@ export async function GET(req: NextRequest) {
   req.signal.addEventListener("abort", onClientAbort, { once: true });
 
   try {
-    const { response: upstream, finalUrl } = await fetchWithRedirects(
+    let { response: upstream, finalUrl, cookieJar } = await fetchWithRedirects(
       target,
       headers,
-      upstreamAbort.signal
+      upstreamAbort.signal,
+      method,
+      incomingCookie
     );
+
+    // Single gentle 650ms grace retry on transient HTTP 458 (max_connections=1 slot closing during channel zap or MP4 Range seek)
+    if (upstream.status === 458 && !req.signal.aborted) {
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore
+      }
+      await waitAbortable(650, upstreamAbort.signal);
+      ({ response: upstream, finalUrl, cookieJar } = await fetchWithRedirects(
+        target,
+        headers,
+        upstreamAbort.signal,
+        method,
+        incomingCookie
+      ));
+    }
+
     clearTimeout(connectTimeout);
 
     if (!upstream.ok && upstream.status !== 206) {
@@ -158,12 +237,31 @@ export async function GET(req: NextRequest) {
       finalUrl.toLowerCase().split("?")[0].endsWith(".m3u8") ||
       target.toLowerCase().split("?")[0].endsWith(".m3u8");
 
+    if (method === "HEAD") {
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore
+      }
+      req.signal.removeEventListener("abort", onClientAbort);
+      const headHeaders = new Headers({
+        "Content-Type": looksLikeM3U8 ? "application/vnd.apple.mpegurl" : contentType || "video/mp2t",
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+      });
+      const cl = upstream.headers.get("content-length");
+      if (cl) headHeaders.set("Content-Length", cl);
+      const ar = upstream.headers.get("accept-ranges");
+      if (ar) headHeaders.set("Accept-Ranges", ar);
+      return new NextResponse(null, { status: upstream.status, headers: headHeaders });
+    }
+
     if (looksLikeM3U8) {
       const text = await upstream.text();
       req.signal.removeEventListener("abort", onClientAbort);
       if (text.trimStart().startsWith("#EXTM3U")) {
         const proxyPrefix = `${req.nextUrl.origin}/api/stream`;
-        const rewritten = rewriteM3U8(text, finalUrl, proxyPrefix, ua, ref);
+        const rewritten = rewriteM3U8(text, finalUrl, proxyPrefix, ua, ref, cookieJar || undefined);
         return new NextResponse(rewritten, {
           status: 200,
           headers: {

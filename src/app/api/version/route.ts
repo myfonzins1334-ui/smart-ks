@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "2.0.7";
+const FALLBACK_VERSION = "2.0.8";
 const DEFAULT_NOTES =
-  "Full Browser & App portal reliability: compressed large M3U uploads, MAC typo guard, fast single-connection zapping & VOD format support.";
+  "Fixes channel zapping after RTK/first channel on M3U & M3U Plus: MP2/decode recovery, HTTP 458/403 failover, query-param preservation & fast startup.";
 
 interface GitHubAsset {
   name: string;

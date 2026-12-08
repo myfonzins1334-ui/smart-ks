@@ -169,10 +169,11 @@ public final class M3uParser {
         try {
             URL u = new URL(streamUrl);
             String path = u.getPath();
+            String query = (u.getQuery() != null && !u.getQuery().isEmpty()) ? ("?" + u.getQuery()) : "";
             Matcher mLive = XTREAM_LIVE_PATTERN.matcher(path);
             if (mLive.matches() && (mLive.group(4) == null || mLive.group(4).isEmpty())) {
                 String origin = u.getProtocol() + "://" + u.getAuthority();
-                return origin + "/live/" + mLive.group(1) + "/" + mLive.group(2) + "/" + mLive.group(3) + ".ts";
+                return origin + "/live/" + mLive.group(1) + "/" + mLive.group(2) + "/" + mLive.group(3) + ".ts" + query;
             }
         } catch (Exception ignored) {
         }
@@ -187,6 +188,7 @@ public final class M3uParser {
             URL u = new URL(streamUrl);
             String origin = u.getProtocol() + "://" + u.getAuthority();
             String path = u.getPath();
+            String query = (u.getQuery() != null && !u.getQuery().isEmpty()) ? ("?" + u.getQuery()) : "";
 
             Matcher mLive = XTREAM_LIVE_PATTERN.matcher(path);
             if (mLive.matches()) {
@@ -194,8 +196,8 @@ public final class M3uParser {
                 String pass = mLive.group(2);
                 String id = mLive.group(3);
                 return streamFormatMode == 1
-                        ? origin + "/live/" + user + "/" + pass + "/" + id + ".m3u8"
-                        : origin + "/live/" + user + "/" + pass + "/" + id + ".ts";
+                        ? origin + "/live/" + user + "/" + pass + "/" + id + ".m3u8" + query
+                        : origin + "/live/" + user + "/" + pass + "/" + id + ".ts" + query;
             }
 
             Matcher mRoot = XTREAM_ROOT_PATTERN.matcher(path);
@@ -206,8 +208,8 @@ public final class M3uParser {
                     String pass = mRoot.group(2);
                     String id = mRoot.group(3);
                     return streamFormatMode == 1
-                            ? origin + "/live/" + p1 + "/" + pass + "/" + id + ".m3u8"
-                            : origin + "/" + p1 + "/" + pass + "/" + id;
+                            ? origin + "/live/" + p1 + "/" + pass + "/" + id + ".m3u8" + query
+                            : origin + "/" + p1 + "/" + pass + "/" + id + query;
                 }
             }
         } catch (Exception ignored) {
@@ -220,13 +222,14 @@ public final class M3uParser {
             URL u = new URL(streamUrl);
             String origin = u.getProtocol() + "://" + u.getAuthority();
             String path = u.getPath();
+            String query = (u.getQuery() != null && !u.getQuery().isEmpty()) ? ("?" + u.getQuery()) : "";
 
             Matcher mRoot = XTREAM_ROOT_PATTERN.matcher(path);
             if (mRoot.matches()) {
                 String p1 = mRoot.group(1);
                 String low1 = p1.toLowerCase(Locale.US);
                 if (!"live".equals(low1) && !"movie".equals(low1) && !"series".equals(low1)) {
-                    return origin + "/live/" + p1 + "/" + mRoot.group(2) + "/" + mRoot.group(3) + ".m3u8";
+                    return origin + "/live/" + p1 + "/" + mRoot.group(2) + "/" + mRoot.group(3) + ".m3u8" + query;
                 }
             }
 
@@ -234,9 +237,9 @@ public final class M3uParser {
             if (mLive.matches()) {
                 String ext = mLive.group(4);
                 if ("m3u8".equalsIgnoreCase(ext)) {
-                    return origin + "/live/" + mLive.group(1) + "/" + mLive.group(2) + "/" + mLive.group(3) + ".ts";
+                    return origin + "/live/" + mLive.group(1) + "/" + mLive.group(2) + "/" + mLive.group(3) + ".ts" + query;
                 }
-                return origin + "/live/" + mLive.group(1) + "/" + mLive.group(2) + "/" + mLive.group(3) + ".m3u8";
+                return origin + "/live/" + mLive.group(1) + "/" + mLive.group(2) + "/" + mLive.group(3) + ".m3u8" + query;
             }
         } catch (Exception ignored) {
         }

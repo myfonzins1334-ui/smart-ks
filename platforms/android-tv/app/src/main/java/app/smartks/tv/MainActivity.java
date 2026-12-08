@@ -65,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20007;
-    private static final String CURRENT_VERSION_NAME = "2.0.7";
+    private static final int CURRENT_VERSION_CODE = 20008;
+    private static final String CURRENT_VERSION_NAME = "2.0.8";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -159,6 +159,7 @@ public final class MainActivity extends AppCompatActivity {
     private JSONObject cachedPrivatePlaylist = null;
     private boolean pollingActive = false;
     private long lastBackPress = 0;
+    private Runnable pendingPlaybackRunnable = null;
 
     private final Runnable updateCheckRunnable = new Runnable() {
         @Override
@@ -654,7 +655,7 @@ public final class MainActivity extends AppCompatActivity {
                 boolean isTransientZap458 = (httpCode == 458 && currentReconnectAttempt == 0);
                 boolean isHardHttpReject = !isTransientZap458 && (httpCode == 401 || httpCode == 403 || httpCode == 404
                         || httpCode == 405 || httpCode == 458 || httpCode == 459
-                        || httpCode == 511 || httpCode == 512 || httpCode == 551);
+                        || httpCode == 511 || httpCode == 512 || httpCode == 513 || httpCode == 551);
 
                 if (currentChannelIdx >= 0 && currentChannelIdx < filteredChannels.size()) {
                     Channel ch = filteredChannels.get(currentChannelIdx);
@@ -662,17 +663,20 @@ public final class MainActivity extends AppCompatActivity {
                             ? ch.backupUrls.get(currentBackupAttempt)
                             : ch.url;
 
-                    // Grace retry once (750ms) on transient HTTP 458 while previous zap socket closes,
+                    // Up to 2 grace retries on transient HTTP 458 while previous zap socket closes,
                     // or standard backoff for network drops; skip retries on hard HTTP rejects.
-                    int maxReconnects = isTransientZap458 ? 1 : (isHardHttpReject ? 0 : 3);
+                    boolean retry458 = (httpCode == 458 && currentReconnectAttempt < 2);
+                    int maxReconnects = retry458 ? 2 : (isHardHttpReject ? 0 : 3);
                     if (currentReconnectAttempt < maxReconnects) {
                         currentReconnectAttempt++;
-                        long backoffMs = isTransientZap458 ? 750L : (currentReconnectAttempt * 1000L);
-                        tvPlayerStatus.setText(isTransientZap458
+                        long backoffMs = retry458 ? (currentReconnectAttempt * 800L) : (currentReconnectAttempt * 1000L);
+                        tvPlayerStatus.setText(retry458
                                 ? "Waiting for previous stream slot..."
                                 : ("Reconnecting (" + currentReconnectAttempt + "/" + maxReconnects + ")..."));
                         showBannerTemporary();
-                        mainHandler.postDelayed(() -> startExoPlayback(ch, activeUrl), backoffMs);
+                        cancelPendingPlayback();
+                        pendingPlaybackRunnable = () -> startExoPlayback(ch, activeUrl);
+                        mainHandler.postDelayed(pendingPlaybackRunnable, backoffMs);
                         return;
                     }
 
@@ -685,15 +689,17 @@ public final class MainActivity extends AppCompatActivity {
                                 ? ("HTTP " + httpCode + " • Trying mirror #" + (nextBackup + 2) + "...")
                                 : ("Switching to backup mirror #" + (nextBackup + 2) + "..."));
                         showBannerTemporary();
+                        cancelPendingPlayback();
                         if (isHardHttpReject) {
-                            mainHandler.postDelayed(() -> startExoPlayback(ch, backupUrl), 500L);
+                            pendingPlaybackRunnable = () -> startExoPlayback(ch, backupUrl);
+                            mainHandler.postDelayed(pendingPlaybackRunnable, 500L);
                         } else {
                             startExoPlayback(ch, backupUrl);
                         }
                         return;
                     }
                 }
-                if (httpCode == 511 || httpCode == 512) {
+                if (httpCode == 511 || httpCode == 512 || httpCode == 513) {
                     tvPlayerStatus.setText("HTTP " + httpCode + " (Invalid/expired credentials, URL format, or IP/connection lock)");
                 } else if (httpCode == 458 || httpCode == 459) {
                     tvPlayerStatus.setText("HTTP " + httpCode + " (Connection/IP limit on line)");
@@ -960,9 +966,18 @@ public final class MainActivity extends AppCompatActivity {
         rvChannels.scrollToPosition(0);
     }
 
+    private void cancelPendingPlayback() {
+        if (pendingPlaybackRunnable != null) {
+            mainHandler.removeCallbacks(pendingPlaybackRunnable);
+            pendingPlaybackRunnable = null;
+        }
+    }
+
     @OptIn(markerClass = UnstableApi.class)
     private void playChannel(int index) {
         if (index < 0 || index >= filteredChannels.size() || player == null) return;
+        cancelPendingPlayback();
+        boolean wasPlaying = currentChannelIdx >= 0;
         currentChannelIdx = index;
         currentBackupAttempt = -1;
         currentReconnectAttempt = 0;
@@ -973,7 +988,14 @@ public final class MainActivity extends AppCompatActivity {
         tvNowTitle.setText((index + 1) + ". " + ch.name);
         tvPlayerStatus.setText("Connecting...");
         showBannerTemporary();
-        startExoPlayback(ch, ch.url);
+        if (wasPlaying) {
+            player.stop();
+            player.clearMediaItems();
+            pendingPlaybackRunnable = () -> startExoPlayback(ch, ch.url);
+            mainHandler.postDelayed(pendingPlaybackRunnable, 220L);
+        } else {
+            startExoPlayback(ch, ch.url);
+        }
     }
 
     @OptIn(markerClass = UnstableApi.class)
