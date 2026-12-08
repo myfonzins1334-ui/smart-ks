@@ -39,7 +39,7 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.1";
+const WEB_VERSION = "2.0.2";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {
@@ -154,8 +154,17 @@ export default function TVPlayerPage() {
             if (rawM3U && (rawM3U.includes("#EXTM3U") || rawM3U.includes("#EXTINF"))) {
               parsedLocally = parseM3UText(rawM3U, 25000);
             }
-          } catch {
-            // Fall back smoothly to cloud /api/m3u below
+          } catch (directErr) {
+            const errMsg = directErr instanceof Error ? directErr.message : String(directErr || "");
+            if (/\bHTTP\s+(401|403|404|458|459)\b/i.test(errMsg)) {
+              setLoadError(
+                errMsg.includes("458") || errMsg.includes("459")
+                  ? `Provider blocked/rejected connection (${errMsg}). Single-connection lines require closing the stream on other apps or IPs first.`
+                  : `Provider rejected playlist (${errMsg}). Check credentials or expiration.`
+              );
+              return;
+            }
+            // Fall back to cloud /api/m3u only on generic local transport errors
           }
         }
       }

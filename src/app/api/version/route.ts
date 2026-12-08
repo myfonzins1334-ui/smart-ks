@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "2.0.1";
+const FALLBACK_VERSION = "2.0.2";
 const DEFAULT_NOTES =
   "Broadcast-stable IPTV playback: zero-stutter MPEG-TS/HLS buffering, auto HLS priority on Xtream, unlimited live desktop proxy & ExoPlayer stability.";
 

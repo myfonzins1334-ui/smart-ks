@@ -25,6 +25,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -64,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20001;
-    private static final String CURRENT_VERSION_NAME = "2.0.1";
+    private static final int CURRENT_VERSION_CODE = 20002;
+    private static final String CURRENT_VERSION_NAME = "2.0.2";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -642,16 +643,28 @@ public final class MainActivity extends AppCompatActivity {
                 }
             }
 
+            @OptIn(markerClass = UnstableApi.class)
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
+                int httpCode = 0;
+                Throwable cause = error.getCause();
+                for (int d = 0; d < 4 && cause != null; d++) {
+                    if (cause instanceof HttpDataSource.InvalidResponseCodeException) {
+                        httpCode = ((HttpDataSource.InvalidResponseCodeException) cause).responseCode;
+                        break;
+                    }
+                    cause = cause.getCause();
+                }
+                boolean isHardHttpReject = (httpCode == 401 || httpCode == 403 || httpCode == 404 || httpCode == 458 || httpCode == 459);
+
                 if (currentChannelIdx >= 0 && currentChannelIdx < filteredChannels.size()) {
                     Channel ch = filteredChannels.get(currentChannelIdx);
                     String activeUrl = (currentBackupAttempt >= 0 && currentBackupAttempt < ch.backupUrls.size())
                             ? ch.backupUrls.get(currentBackupAttempt)
                             : ch.url;
 
-                    // Smooth anti-freeze reconnect up to 3 times before switching mirrors
-                    if (currentReconnectAttempt < 3) {
+                    // Skip slow reconnects on hard HTTP rejects (458/459 connection lock, 401/403/404)
+                    if (!isHardHttpReject && currentReconnectAttempt < 3) {
                         currentReconnectAttempt++;
                         long backoffMs = currentReconnectAttempt * 1000L;
                         tvPlayerStatus.setText("Reconnecting (" + currentReconnectAttempt + "/3)...");
@@ -664,13 +677,26 @@ public final class MainActivity extends AppCompatActivity {
                     if (nextBackup < ch.backupUrls.size()) {
                         currentBackupAttempt = nextBackup;
                         currentReconnectAttempt = 0;
-                        tvPlayerStatus.setText("Switching to backup mirror #" + (nextBackup + 2) + "...");
+                        String backupUrl = ch.backupUrls.get(nextBackup);
+                        tvPlayerStatus.setText(httpCode > 0
+                                ? ("HTTP " + httpCode + " • Trying mirror #" + (nextBackup + 2) + "...")
+                                : ("Switching to backup mirror #" + (nextBackup + 2) + "..."));
                         showBannerTemporary();
-                        startExoPlayback(ch, ch.backupUrls.get(nextBackup));
+                        if (isHardHttpReject) {
+                            mainHandler.postDelayed(() -> startExoPlayback(ch, backupUrl), 500L);
+                        } else {
+                            startExoPlayback(ch, backupUrl);
+                        }
                         return;
                     }
                 }
-                tvPlayerStatus.setText("Stream offline (" + error.getErrorCodeName() + ")");
+                if (httpCode == 458 || httpCode == 459) {
+                    tvPlayerStatus.setText("HTTP " + httpCode + " (Connection/IP limit on line)");
+                } else if (httpCode > 0) {
+                    tvPlayerStatus.setText("Stream HTTP " + httpCode + " (" + error.getErrorCodeName() + ")");
+                } else {
+                    tvPlayerStatus.setText("Stream offline (" + error.getErrorCodeName() + ")");
+                }
                 showBannerTemporary();
             }
         });

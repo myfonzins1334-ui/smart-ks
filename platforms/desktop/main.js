@@ -3,6 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
+const zlib = require("zlib");
 
 const BASE_URL = "https://smart-ks.vercel.app";
 const APP_URL = `${BASE_URL}/tv?mode=app`;
@@ -126,8 +127,28 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
       if (looksLikeM3U8 && status >= 200 && status < 300) {
         const chunks = [];
         upstreamRes.on("data", (chunk) => chunks.push(chunk));
+        upstreamRes.on("error", () => {
+          if (!res.headersSent) {
+            res.writeHead(502, { "Access-Control-Allow-Origin": "*" });
+          }
+          if (!res.writableEnded) res.end();
+        });
+        res.on("close", () => {
+          if (!res.writableEnded) {
+            upstreamRes.destroy();
+            upstreamReq.destroy();
+          }
+        });
         upstreamRes.on("end", () => {
-          const text = Buffer.concat(chunks).toString("utf-8");
+          let rawBuf = Buffer.concat(chunks);
+          const enc = String(upstreamRes.headers["content-encoding"] || "").toLowerCase();
+          try {
+            if (enc.includes("gzip")) rawBuf = zlib.gunzipSync(rawBuf);
+            else if (enc.includes("deflate")) rawBuf = zlib.inflateSync(rawBuf);
+          } catch {
+            // Keep raw buffer if decompression fails
+          }
+          const text = rawBuf.toString("utf-8");
           if (text.trimStart().startsWith("#EXTM3U")) {
             const rewritten = rewriteM3U8(text, targetUrl, localProxyBaseUrl, ua, ref);
             res.writeHead(200, {
@@ -141,7 +162,7 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
               "Content-Type": contentType || "video/mp2t",
               "Access-Control-Allow-Origin": "*",
             });
-            res.end(text);
+            res.end(rawBuf);
           }
         });
         return;
@@ -573,6 +594,19 @@ function fetchTextDirect(targetUrl, hops = 0) {
   });
 }
 
+async function fetchTextDirectWithRetry(targetUrl) {
+  try {
+    return await fetchTextDirect(targetUrl);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || "");
+    if (/\bHTTP\s+(458|459)\b/.test(msg)) {
+      await new Promise((r) => setTimeout(r, 700));
+      return fetchTextDirect(targetUrl);
+    }
+    throw err;
+  }
+}
+
 async function fetchM3uFromHomeIp(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
@@ -582,18 +616,25 @@ async function fetchM3uFromHomeIp(rawUrl) {
     ) {
       parsed.searchParams.set("type", "m3u_plus");
       try {
-        const upgraded = await fetchTextDirect(parsed.toString());
+        const upgraded = await fetchTextDirectWithRetry(parsed.toString());
         if (upgraded.includes("#EXTM3U") || upgraded.includes("#EXTINF")) {
           return upgraded;
         }
-      } catch {
+      } catch (upErr) {
+        const msg = upErr instanceof Error ? upErr.message : String(upErr || "");
+        if (/\bHTTP\s+(401|403|404|458|459)\b/.test(msg)) {
+          throw upErr;
+        }
         // Fall back to exact URL
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || "");
+    if (/\bHTTP\s+(401|403|404|458|459)\b/.test(msg)) {
+      throw err;
+    }
   }
-  return fetchTextDirect(rawUrl);
+  return fetchTextDirectWithRetry(rawUrl);
 }
 
 ipcMain.on("smartks:get-proxy-url", (event) => {

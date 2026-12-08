@@ -66,8 +66,8 @@ public final class ApiClient {
         String apkUrl = downloads != null ? downloads.optString("android", "") : "";
         String notes = res.optString("notes", "Ultra-low latency streaming & performance improvements.");
         return new VersionInfo(
-                res.optString("version", "2.0.0"),
-                res.optInt("versionCode", 20000),
+                res.optString("version", "2.0.2"),
+                res.optInt("versionCode", 20002),
                 apkUrl,
                 notes
         );
@@ -80,7 +80,7 @@ public final class ApiClient {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(25000);
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.2");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -172,17 +172,17 @@ public final class ApiClient {
             String upgraded = upgradeM3uToPlus(directUrl);
             if (upgraded != null) {
                 try {
-                    PlaylistResult res = fetchAndParseDirectM3u(upgraded);
+                    PlaylistResult res = fetchDirectWithRetry(upgraded);
                     if (!res.channels.isEmpty()) return res;
-                } catch (Exception ignored) {
-                    // Fall through to original URL
+                } catch (Exception upErr) {
+                    propagateProviderRejectIfHard(upErr);
                 }
             }
             try {
-                PlaylistResult res = fetchAndParseDirectM3u(directUrl);
+                PlaylistResult res = fetchDirectWithRetry(directUrl);
                 if (!res.channels.isEmpty()) return res;
-            } catch (Exception ignored) {
-                // Fall back to cloud parser below
+            } catch (Exception directErr) {
+                propagateProviderRejectIfHard(directErr);
             }
         }
 
@@ -211,6 +211,33 @@ public final class ApiClient {
             return rawUrl.substring(0, rawUrl.length() - 8) + "type=m3u_plus";
         }
         return null;
+    }
+
+    private static PlaylistResult fetchDirectWithRetry(String urlStr) throws Exception {
+        try {
+            return fetchAndParseDirectM3u(urlStr);
+        } catch (Exception err) {
+            String msg = err.getMessage() != null ? err.getMessage() : "";
+            if (msg.contains("Direct M3U HTTP 458") || msg.contains("Direct M3U HTTP 459")) {
+                try {
+                    Thread.sleep(700L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+                return fetchAndParseDirectM3u(urlStr);
+            }
+            throw err;
+        }
+    }
+
+    private static void propagateProviderRejectIfHard(Exception err) throws Exception {
+        String msg = err.getMessage() != null ? err.getMessage() : "";
+        if (msg.contains("Direct M3U HTTP 458") || msg.contains("Direct M3U HTTP 459")) {
+            throw new Exception("Provider blocked connection (" + msg + "). Single-connection lines require closing streams on other apps/IPs.");
+        }
+        if (msg.contains("Direct M3U HTTP 401") || msg.contains("Direct M3U HTTP 403") || msg.contains("Direct M3U HTTP 404")) {
+            throw new Exception("Provider rejected playlist (" + msg + "). Check credentials or expiration.");
+        }
     }
 
     private static PlaylistResult fetchAndParseDirectM3u(String urlStr) throws Exception {
@@ -290,7 +317,7 @@ public final class ApiClient {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.2");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

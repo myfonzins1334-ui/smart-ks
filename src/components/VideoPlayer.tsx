@@ -96,6 +96,16 @@ function buildProxiedUrl(
   return { url: rawUrl, via: "direct" };
 }
 
+function isSafariBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent;
+  return /Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Electron/i.test(ua);
+}
+
+function isLikelyM3u8Url(rawUrl: string): boolean {
+  return rawUrl.toLowerCase().split("?")[0].endsWith(".m3u8");
+}
+
 function looksLikeRawMpegTs(rawUrl: string): boolean {
   const lower = rawUrl.toLowerCase().split("?")[0];
   if (lower.endsWith(".ts")) return true;
@@ -214,6 +224,7 @@ export function VideoPlayer({
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let skipTimer: ReturnType<typeof setTimeout> | null = null;
     let stallInterval: ReturnType<typeof setInterval> | null = null;
+    let lastHttpErrorCode = 0;
 
     const cleanupPlayers = () => {
       if (retryTimer) {
@@ -263,16 +274,17 @@ export function VideoPlayer({
           typeof window !== "undefined"
             ? new URL(streamUrl, window.location.href).toString()
             : streamUrl;
+        const useWorker = !isSafariBrowser();
         const player = mpegts.createPlayer(
           { type: "mpegts", isLive: true, url: absoluteStreamUrl },
           {
-            enableWorker: true,
+            enableWorker: useWorker,
             enableStashBuffer: true, // Absorbs IPTV TCP packet bursts cleanly (zero stutter!)
-            stashInitialSize: 256 * 1024,
+            stashInitialSize: 384 * 1024,
             liveBufferLatencyChasing: false, // Never forcibly seeks/jumps mid-playback
             liveSync: true,
             liveSyncTargetLatency: 2.5, // Healthy cushion for 2-4s IPTV GOP keyframes
-            liveSyncMaxLatency: 6.0,
+            liveSyncMaxLatency: 6.5,
             liveSyncPlaybackRate: 1.04, // Gentle 4% catch-up with zero audio distortion
             autoCleanupSourceBuffer: true,
             autoCleanupMaxBackwardDuration: 15,
@@ -281,7 +293,31 @@ export function VideoPlayer({
         ) as unknown as MpegtsPlayerLike;
         mpegtsPlayer = player;
         player.attachMediaElement(video);
-        player.on(mpegts.Events.ERROR, () => {
+        player.on(mpegts.Events.MEDIA_INFO, (info: unknown) => {
+          if (cancelled || !info || typeof info !== "object") return;
+          const mi = info as { width?: number; height?: number; videoCodec?: string };
+          const res = mi.height ? `${mi.height}p` : "Live";
+          setStatusForUrl({
+            key: url,
+            error: null,
+            notice: null,
+            streamBadge: `${res} · TS · Stable`,
+          });
+        });
+        player.on(mpegts.Events.ERROR, (errType: unknown, errDetail: unknown, errInfo: unknown) => {
+          const infoObj = (errInfo && typeof errInfo === "object" ? errInfo : {}) as {
+            code?: number;
+            msg?: string;
+          };
+          const code = typeof infoObj.code === "number" ? infoObj.code : 0;
+          if (code === 458 || code === 459 || code === 401 || code === 403 || code === 404) {
+            lastHttpErrorCode = code;
+          } else if (typeof errDetail === "string" && /458|459|403|401/.test(errDetail)) {
+            const m = errDetail.match(/\b(458|459|403|401)\b/);
+            if (m) lastHttpErrorCode = Number(m[1]);
+          } else if (typeof errType === "string" && /NetworkError/i.test(errType)) {
+            lastHttpErrorCode = lastHttpErrorCode || 0;
+          }
           failOnce();
         });
         player.load();
@@ -320,21 +356,31 @@ export function VideoPlayer({
       if (idx >= candidates.length) {
         const isHttpTarget = url.toLowerCase().startsWith("http://");
         const isWebBrowser = typeof window !== "undefined" && !window.smartKsDesktop;
+        let errorMsg: string;
+        if (lastHttpErrorCode === 458 || lastHttpErrorCode === 459) {
+          errorMsg = isWebBrowser && isHttpTarget
+            ? `Provider rejected stream (HTTP ${lastHttpErrorCode}: cloud IP / max active connections or ISP lock). Close other devices or open Smart KS Desktop / Android app.`
+            : `Provider rejected stream (HTTP ${lastHttpErrorCode}: max connections active or ISP/IP lock). Close other devices and retry.`;
+        } else if (lastHttpErrorCode === 401 || lastHttpErrorCode === 403 || lastHttpErrorCode === 404) {
+          errorMsg = `Stream unavailable (HTTP ${lastHttpErrorCode}).`;
+        } else {
+          errorMsg =
+            isHttpTarget && isWebBrowser
+              ? "Stream offline or blocked by provider (HTTP proxy). Try Smart KS Desktop / Android app or check active connections."
+              : candidates.length > 1
+                ? `All ${candidates.length} stream mirrors are currently offline (or max connections active).`
+                : "Channel stream is currently offline (or max connections active).";
+        }
         setStatusForUrl({
           key: url,
           notice: null,
           streamBadge: null,
-          error:
-            isHttpTarget && isWebBrowser
-              ? "Stream blocked by provider (cloud IP or max active connections). Close other devices or open in Smart KS Desktop / Android app."
-              : candidates.length > 1
-                ? `All ${candidates.length} stream mirrors are currently offline (or max connections active).`
-                : "Channel stream is currently offline (or max connections active).",
+          error: errorMsg,
         });
         if (autoSkipBroken && onNextChannel) {
           skipTimer = setTimeout(() => {
             if (!cancelled) onNextChannel();
-          }, 1000);
+          }, 1200);
         }
         return;
       }
@@ -349,20 +395,22 @@ export function VideoPlayer({
         }));
       }
 
-      // Anti-freeze stable reconnect: retry same stream up to 3 times with backoff before failing over
+      // If provider returned an explicit auth/limit code (401/403/404/458/459), skip redundant slow retries and fail over fast!
       const handleStreamDrop = () => {
         if (cancelled) return;
-        if (attempt < 3) {
+        const isHardReject = [401, 403, 404, 458, 459].includes(lastHttpErrorCode);
+        const maxRetries = isHardReject ? 0 : 2;
+        if (attempt < maxRetries) {
           const nextAttempt = attempt + 1;
           setStatusForUrl((prev) => ({
             ...prev,
             key: url,
             error: null,
-            notice: `Reconnecting stream (${nextAttempt}/3)...`,
+            notice: `Reconnecting stream (${nextAttempt}/${maxRetries})...`,
           }));
-          retryTimer = setTimeout(() => tryCandidate(idx, nextAttempt), nextAttempt * 1000);
+          retryTimer = setTimeout(() => tryCandidate(idx, nextAttempt), nextAttempt * 900);
         } else {
-          tryCandidate(idx + 1, 0);
+          retryTimer = setTimeout(() => tryCandidate(idx + 1, 0), isHardReject ? 350 : 200);
         }
       };
 
@@ -370,7 +418,8 @@ export function VideoPlayer({
         if (cancelled) return;
         cleanupPlayers();
 
-        let recoveredMedia = false;
+        let lastMediaRecoverAt = 0;
+        let mediaRecoverCount = 0;
         const lower = rawTarget.toLowerCase().split("?")[0];
         const isDirectFile = /\.(mp4|mkv|webm|mov|m4v)$/.test(lower);
 
@@ -435,11 +484,11 @@ export function VideoPlayer({
             maxLoadingDelay: 4,
             nudgeOffset: 0.2,
             nudgeMaxRetry: 12,
-            fragLoadingTimeOut: 12000,
-            manifestLoadingTimeOut: 10000,
-            levelLoadingTimeOut: 10000,
-            fragLoadingMaxRetry: 5,
-            manifestLoadingMaxRetry: 4,
+            fragLoadingTimeOut: 28000,
+            manifestLoadingTimeOut: 15000,
+            levelLoadingTimeOut: 15000,
+            fragLoadingMaxRetry: 4,
+            manifestLoadingMaxRetry: 2,
           });
           hls = instance;
           instance.loadSource(streamUrl);
@@ -473,12 +522,23 @@ export function VideoPlayer({
           });
 
           instance.on(Hls.Events.ERROR, (_event, data) => {
+            const respCode = (data as { response?: { code?: number } }).response?.code;
+            if (typeof respCode === "number" && respCode >= 400) {
+              lastHttpErrorCode = respCode;
+            }
             if (!data.fatal || cancelled) return;
 
-            if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
-              recoveredMedia = true;
-              instance.recoverMediaError();
-              return;
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+              const now = Date.now();
+              if (mediaRecoverCount < 4 && now - lastMediaRecoverAt > 3000) {
+                lastMediaRecoverAt = now;
+                mediaRecoverCount += 1;
+                if (mediaRecoverCount === 2) {
+                  instance.swapAudioCodec();
+                }
+                instance.recoverMediaError();
+                return;
+              }
             }
 
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR && canRetryWithCloudProxy) {
@@ -486,6 +546,12 @@ export function VideoPlayer({
               if (userAgent) params.set("ua", userAgent);
               if (referer) params.set("ref", referer);
               startStream(`${window.location.origin}/api/stream?${params.toString()}`, false);
+              return;
+            }
+
+            // Never feed an .m3u8 manifest URL into mpegts.js; fail over directly to backup/TS!
+            if (isLikelyM3u8Url(rawTarget)) {
+              handleStreamDrop();
               return;
             }
 
