@@ -3,7 +3,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
 import { deriveXtreamHlsFallback, normalizeXtreamLiveUrl } from "@/lib/m3u";
-import { AlertCircle, Maximize2, SkipForward, Volume2, VolumeX } from "lucide-react";
+import { FfmpegWasmPlayer } from "@/lib/wasmPlayer";
+import { AlertCircle, Maximize2, Pause, Play, SkipForward, Volume2, VolumeX } from "lucide-react";
+
+const WASM_PREFERRED_STREAMS = new Set<string>();
 
 export type QualityMode = "efficient" | "saver" | "max";
 export type StreamFormatMode = "auto" | "hls" | "ts";
@@ -322,6 +325,8 @@ export function VideoPlayer({
   onNextChannel,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wasmPlayerRef = useRef<FfmpegWasmPlayer | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hasMountedStreamRef = useRef(false);
   const [statusForUrl, setStatusForUrl] = useState<{
@@ -330,7 +335,18 @@ export function VideoPlayer({
     notice: string | null;
     streamBadge: string | null;
   }>({ key: "", error: null, notice: null, streamBadge: null });
+  const [wasmState, setWasmState] = useState<{
+    key: string;
+    active: boolean;
+    paused: boolean;
+    mode: "live-ts" | "hls-ts" | "vod";
+    currentSec: number;
+    durationSec: number;
+  }>({ key: "", active: false, paused: false, mode: "live-ts", currentSec: 0, durationSec: 0 });
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+
+  const wasmActive = wasmState.key === url && wasmState.active;
 
   const candidates = useMemo(() => {
     const normalizedUrl = normalizeXtreamLiveUrl(url);
@@ -364,6 +380,8 @@ export function VideoPlayer({
     let cancelled = false;
     let hls: Hls | null = null;
     let mpegtsPlayer: MpegtsPlayerLike | null = null;
+    let wasmDelayTimer: ReturnType<typeof setTimeout> | null = null;
+    let vodAudioCheckTimer: ReturnType<typeof setTimeout> | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let skipTimer: ReturnType<typeof setTimeout> | null = null;
     let zapSettleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -371,6 +389,17 @@ export function VideoPlayer({
     let fpsTimer: ReturnType<typeof setTimeout> | null = null;
     let lastHttpErrorCode = 0;
     const lockedTargets = new Set<string>();
+
+    const tryAutoPlay = (playPromise?: Promise<void> | void) => {
+      if (playPromise && typeof (playPromise as Promise<void>).catch === "function") {
+        (playPromise as Promise<void>).catch(() => {
+          if (cancelled || video.muted) return;
+          video.muted = true;
+          setMuted(true);
+          video.play().catch(() => {});
+        });
+      }
+    };
 
     window.smartKsDesktop?.setPlaybackActive?.(true);
 
@@ -411,6 +440,22 @@ export function VideoPlayer({
 
     const cleanupPlayers = () => {
       video.onerror = null;
+      if (wasmDelayTimer) {
+        clearTimeout(wasmDelayTimer);
+        wasmDelayTimer = null;
+      }
+      if (vodAudioCheckTimer) {
+        clearTimeout(vodAudioCheckTimer);
+        vodAudioCheckTimer = null;
+      }
+      if (wasmPlayerRef.current) {
+        try {
+          wasmPlayerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        wasmPlayerRef.current = null;
+      }
       if (fpsTimer) {
         clearTimeout(fpsTimer);
         fpsTimer = null;
@@ -450,10 +495,26 @@ export function VideoPlayer({
       onFail: (decodeError?: boolean) => void
     ) => {
       let failed = false;
+      let codecTriggered = false;
       const failOnce = (decodeError = false) => {
-        if (failed || cancelled) return;
+        const videoHasCodecErr =
+          decodeError || Boolean(video.error && (video.error.code === 3 || video.error.code === 4));
+        if (cancelled) return;
+        if (failed) {
+          // Even if LOADING_COMPLETE / reconnect already ran, an asynchronous MSE decode error takes precedence!
+          if (videoHasCodecErr && !codecTriggered) {
+            codecTriggered = true;
+            if (retryTimer) {
+              clearTimeout(retryTimer);
+              retryTimer = null;
+            }
+            onFail(true);
+          }
+          return;
+        }
         failed = true;
-        onFail(decodeError);
+        if (videoHasCodecErr) codecTriggered = true;
+        onFail(videoHasCodecErr);
       };
       try {
         const mod = await getMpegtsModule();
@@ -524,13 +585,13 @@ export function VideoPlayer({
             );
             return;
           }
-          failOnce();
+          const isCodecErr =
+            (typeof errType === "string" && /MediaError|MSE|Codec/i.test(errType)) ||
+            (typeof errDetail === "string" && /Codec|SourceBuffer|Demux|MediaError|Audio|Video/i.test(errDetail));
+          failOnce(isCodecErr);
         });
         player.load();
-        const p = player.play();
-        if (p && typeof (p as Promise<void>).catch === "function") {
-          (p as Promise<void>).catch(() => {});
-        }
+        tryAutoPlay(player.play());
 
         // Stall & decode-crash watchdog: if raw .ts errors or freezes for >9s, reconnect smoothly
         let lastTime = video.currentTime;
@@ -539,7 +600,7 @@ export function VideoPlayer({
         stallInterval = setInterval(() => {
           if (cancelled) return;
           if (video.error) {
-            failOnce();
+            failOnce(video.error.code === 3 || video.error.code === 4);
             return;
           }
           if (video.readyState === 0 && video.videoWidth === 0) {
@@ -594,6 +655,8 @@ export function VideoPlayer({
           lastHttpErrorCode === 403 ||
           lastHttpErrorCode === 404 ||
           lastHttpErrorCode === 405 ||
+          lastHttpErrorCode === 407 ||
+          lastHttpErrorCode === 410 ||
           lastHttpErrorCode === 551
         ) {
           errorMsg = `Stream unavailable (HTTP ${lastHttpErrorCode}).`;
@@ -640,8 +703,8 @@ export function VideoPlayer({
         const isTransientZapLock = lastHttpErrorCode === 458 && attempt < 6;
         const isHardReject =
           !isTransientZapLock &&
-          [401, 403, 404, 405, 458, 459, 511, 512, 513, 551].includes(lastHttpErrorCode);
-        if (!isTransientZapLock && [401, 403, 404, 405, 511, 512, 513].includes(lastHttpErrorCode)) {
+          [401, 403, 404, 405, 407, 410, 458, 459, 511, 512, 513, 551].includes(lastHttpErrorCode);
+        if (!isTransientZapLock && [401, 403, 404, 405, 407, 410, 511, 512, 513].includes(lastHttpErrorCode)) {
           lockedTargets.add(rawTarget);
         }
         const maxRetries = isTransientZapLock ? 6 : decodeError ? 1 : isHardReject ? 0 : 2;
@@ -670,9 +733,110 @@ export function VideoPlayer({
         }
       };
 
+      const startWasmPlayback = (
+        streamUrl: string,
+        wasmMode: "live-ts" | "hls-ts" | "vod",
+        ext: string | undefined,
+        wasmRawTarget: string,
+        delayMs = 0
+      ) => {
+        if (cancelled) return;
+        cleanupPlayers();
+        try {
+          video.removeAttribute("src");
+          video.load();
+        } catch {}
+        lastHttpErrorCode = 0;
+
+        setStatusForUrl({
+          key: url,
+          error: null,
+          notice: "Po hapet me dekoderin universal...",
+          streamBadge: null,
+        });
+        setWasmState({
+          key: url,
+          active: true,
+          paused: false,
+          mode: wasmMode,
+          currentSec: 0,
+          durationSec: 0,
+        });
+
+        const launch = () => {
+          if (cancelled) return;
+          const canvas = canvasRef.current;
+          if (!canvas) {
+            setWasmState({ key: url, active: false, paused: false, mode: wasmMode, currentSec: 0, durationSec: 0 });
+            handleStreamDrop(false);
+            return;
+          }
+          const absoluteStreamUrl =
+            typeof window !== "undefined"
+              ? new URL(streamUrl, window.location.href).toString()
+              : streamUrl;
+          const wp = new FfmpegWasmPlayer({
+            canvas,
+            url: absoluteStreamUrl,
+            mode: wasmMode,
+            ext,
+            muted: video.muted,
+            volume: video.volume,
+            onMetadata: (meta) => {
+              if (cancelled) return;
+              const res = meta.height >= 2000 ? `4K ${meta.height}p` : `${meta.height || 1080}p`;
+              const rateTag = meta.interlaced ? "50Hz" : meta.fps >= 20 ? `${Math.round(meta.fps)}fps` : "";
+              const badge = [res, rateTag, "WASM"].filter(Boolean).join(" · ");
+              setStatusForUrl((prev) =>
+                prev.key === url ? { ...prev, error: null, streamBadge: badge } : prev
+              );
+              if (meta.durationSec > 0) {
+                setWasmState((prev) =>
+                  prev.key === url ? { ...prev, durationSec: meta.durationSec } : prev
+                );
+              }
+            },
+            onPlaying: () => {
+              if (cancelled) return;
+              setStatusForUrl((prev) => (prev.key === url ? { ...prev, error: null, notice: null } : prev));
+            },
+            onTimeUpdate: (curSec, durSec) => {
+              if (cancelled) return;
+              setWasmState((prev) =>
+                prev.key === url ? { ...prev, currentSec: curSec, durationSec: durSec || prev.durationSec } : prev
+              );
+            },
+            onEnded: () => {
+              if (cancelled) return;
+              if (wasmMode === "vod") {
+                setWasmState((prev) => (prev.key === url ? { ...prev, paused: true } : prev));
+              } else {
+                handleStreamDrop(false);
+              }
+            },
+            onError: (msg) => {
+              if (cancelled) return;
+              const codeM = msg.match(/\b(401|403|404|405|407|410|458|459|511|512|513|551)\b/);
+              if (codeM) lastHttpErrorCode = Number(codeM[1]);
+              if (msg.includes("WASM")) WASM_PREFERRED_STREAMS.delete(wasmRawTarget);
+              setWasmState({ key: url, active: false, paused: false, mode: wasmMode, currentSec: 0, durationSec: 0 });
+              handleStreamDrop(false);
+            },
+          });
+          wasmPlayerRef.current = wp;
+        };
+
+        if (delayMs > 0) {
+          wasmDelayTimer = setTimeout(launch, delayMs);
+        } else {
+          wasmDelayTimer = setTimeout(launch, 20);
+        }
+      };
+
       const startStream = (streamUrl: string, canRetryWithCloudProxy: boolean) => {
         if (cancelled) return;
         cleanupPlayers();
+        setWasmState({ key: url, active: false, paused: false, mode: "live-ts", currentSec: 0, durationSec: 0 });
 
         let lastMediaRecoverAt = 0;
         let mediaRecoverCount = 0;
@@ -680,7 +844,8 @@ export function VideoPlayer({
         let fragErrorStreak = 0;
         const lower = rawTarget.toLowerCase().split("?")[0];
         const isVodPath = /\/(movie|series)\//i.test(lower) && !lower.endsWith(".m3u8");
-        const isDirectFile = /\.(mp4|mkv|webm|mov|m4v|avi|flv)$/.test(lower) || isVodPath;
+        const isDirectFile = /\.(mp4|mkv|webm|mov|m4v|avi|flv|wmv)$/.test(lower) || isVodPath;
+        const vodExt = lower.match(/\.([a-z0-9]{2,5})$/)?.[1] || "mp4";
 
         const captureHlsHttpCode = (data: unknown) => {
           const respCode = (data as { response?: { code?: number } }).response?.code;
@@ -690,21 +855,55 @@ export function VideoPlayer({
         };
 
         if (isDirectFile) {
+          if (vodExt === "avi" || vodExt === "flv" || vodExt === "wmv") {
+            startWasmPlayback(streamUrl, "vod", vodExt, rawTarget, 0);
+            return;
+          }
           video.onerror = () => {
             if (cancelled) return;
+            const errCode = video.error?.code;
+            if ((errCode === 3 || errCode === 4) && typeof Worker !== "undefined") {
+              startWasmPlayback(streamUrl, "vod", vodExt, rawTarget, 300);
+              return;
+            }
             if (canRetryWithCloudProxy) {
               startStream(buildCloudStreamUrl(rawTarget, userAgent, referer), false);
               return;
             }
             handleStreamDrop(false);
           };
+          if (vodExt === "mkv" && typeof Worker !== "undefined") {
+            vodAudioCheckTimer = setTimeout(() => {
+              if (cancelled || wasmPlayerRef.current) return;
+              const v = video as HTMLVideoElement & { webkitAudioDecodedByteCount?: number };
+              if (
+                video.currentTime > 1.2 &&
+                !video.muted &&
+                typeof v.webkitAudioDecodedByteCount === "number" &&
+                v.webkitAudioDecodedByteCount === 0
+              ) {
+                startWasmPlayback(streamUrl, "vod", vodExt, rawTarget, 300);
+              }
+            }, 3200);
+          }
           video.src = streamUrl;
-          video.play().catch(() => {});
+          tryAutoPlay(video.play());
           return;
         }
 
         if (looksLikeRawMpegTs(rawTarget)) {
-          void startMpegTs(streamUrl, rawTarget, canRetryWithCloudProxy, handleStreamDrop);
+          if (!isSafariBrowser() && WASM_PREFERRED_STREAMS.has(rawTarget) && typeof Worker !== "undefined") {
+            startWasmPlayback(streamUrl, "live-ts", undefined, rawTarget, 0);
+            return;
+          }
+          void startMpegTs(streamUrl, rawTarget, canRetryWithCloudProxy, (isCodecErr) => {
+            if (isCodecErr && !isSafariBrowser() && typeof Worker !== "undefined") {
+              WASM_PREFERRED_STREAMS.add(rawTarget);
+              startWasmPlayback(streamUrl, "live-ts", undefined, rawTarget, 380);
+              return;
+            }
+            handleStreamDrop(false);
+          });
           return;
         }
 
@@ -717,6 +916,10 @@ export function VideoPlayer({
           // Catch Chromium <video> decode errors (e.g. PIPELINE_ERROR_DECODE) instead of freezing silently!
           video.onerror = () => {
             if (cancelled) return;
+            if (!isSafariBrowser() && typeof Worker !== "undefined") {
+              startWasmPlayback(streamUrl, "hls-ts", undefined, rawTarget, 250);
+              return;
+            }
             const now = Date.now();
             if (videoErrRecoverCount < 2 && now - lastMediaRecoverAt > 2000) {
               lastMediaRecoverAt = now;
@@ -790,7 +993,7 @@ export function VideoPlayer({
               instance.nextLevel = optimal;
             }
             startHlsAtSafeBoundary(instance, data.levels, optimal);
-            video.play().catch(() => {});
+            tryAutoPlay(video.play());
             scheduleFpsProbe();
           });
 
@@ -832,13 +1035,24 @@ export function VideoPlayer({
 
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
               const now = Date.now();
-              if (mediaRecoverCount < 4 && now - lastMediaRecoverAt > 3000) {
+              const isIncompatibleCodec =
+                data.details === "manifestIncompatibleCodecsError" ||
+                data.details === "bufferAddCodecError";
+              if (isIncompatibleCodec && !isSafariBrowser() && typeof Worker !== "undefined") {
+                startWasmPlayback(streamUrl, "hls-ts", undefined, rawTarget, 250);
+                return;
+              }
+              if (mediaRecoverCount < 3 && now - lastMediaRecoverAt > 2500) {
                 lastMediaRecoverAt = now;
                 mediaRecoverCount += 1;
                 if (mediaRecoverCount === 2) {
                   instance.swapAudioCodec();
                 }
                 instance.recoverMediaError();
+                return;
+              }
+              if (!isSafariBrowser() && typeof Worker !== "undefined") {
+                startWasmPlayback(streamUrl, "hls-ts", undefined, rawTarget, 250);
                 return;
               }
             }
@@ -857,7 +1071,7 @@ export function VideoPlayer({
               ) {
                 cleanupPlayers();
                 video.src = streamUrl;
-                video.play().catch(() => {});
+                tryAutoPlay(video.play());
                 scheduleFpsProbe();
                 return;
               }
@@ -872,7 +1086,7 @@ export function VideoPlayer({
             if (!cancelled) handleStreamDrop();
           };
           video.src = streamUrl;
-          video.play().catch(() => {});
+          tryAutoPlay(video.play());
         }
       };
 
@@ -917,14 +1131,25 @@ export function VideoPlayer({
         } else {
           containerRef.current.requestFullscreen().catch(() => {});
         }
-      } else if (key === "m" && videoRef.current) {
-        videoRef.current.muted = !videoRef.current.muted;
-        setMuted(videoRef.current.muted);
+      } else if (key === "m") {
+        const nextMuted = !(wasmPlayerRef.current ? muted : (videoRef.current?.muted ?? muted));
+        if (videoRef.current) videoRef.current.muted = nextMuted;
+        wasmPlayerRef.current?.setMuted(nextMuted);
+        setMuted(nextMuted);
+      } else if (key === " " && wasmPlayerRef.current) {
+        e.preventDefault();
+        const wp = wasmPlayerRef.current;
+        setWasmState((prev) => {
+          const nextPaused = !prev.paused;
+          if (nextPaused) wp.pause();
+          else wp.resume();
+          return { ...prev, paused: nextPaused };
+        });
       }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [muted]);
 
   function toggleFullscreen() {
     if (!containerRef.current) return;
@@ -936,9 +1161,45 @@ export function VideoPlayer({
   }
 
   function toggleMute() {
-    if (!videoRef.current) return;
-    videoRef.current.muted = !videoRef.current.muted;
-    setMuted(videoRef.current.muted);
+    const nextMuted = !muted;
+    if (videoRef.current) {
+      videoRef.current.muted = nextMuted;
+    }
+    wasmPlayerRef.current?.setMuted(nextMuted);
+    setMuted(nextMuted);
+  }
+
+  function toggleWasmPlayPause() {
+    const wp = wasmPlayerRef.current;
+    if (!wp) return;
+    setWasmState((prev) => {
+      if (prev.key !== url) return prev;
+      const nextPaused = !prev.paused;
+      if (nextPaused) wp.pause();
+      else wp.resume();
+      return { ...prev, paused: nextPaused };
+    });
+  }
+
+  function handleWasmVolume(val: number) {
+    setVolume(val);
+    if (videoRef.current) videoRef.current.volume = val;
+    wasmPlayerRef.current?.setVolume(val);
+    if (val > 0 && muted) {
+      if (videoRef.current) videoRef.current.muted = false;
+      wasmPlayerRef.current?.setMuted(false);
+      setMuted(false);
+    }
+  }
+
+  function formatSec(sec: number): string {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`
+      : `${m}:${String(rem).padStart(2, "0")}`;
   }
 
   const videoObjectClass =
@@ -955,12 +1216,87 @@ export function VideoPlayer({
     >
       <video
         ref={videoRef}
-        controls
+        controls={!wasmActive}
         playsInline
         preload="auto"
         style={{ transform: "translateZ(0)" }}
-        className={`h-full w-full will-change-transform ${videoObjectClass}`}
+        className={`${wasmActive ? "hidden" : "h-full w-full will-change-transform"} ${videoObjectClass}`}
       />
+      <canvas
+        ref={canvasRef}
+        onDoubleClick={toggleFullscreen}
+        onClick={() => {
+          if (wasmActive) toggleWasmPlayPause();
+        }}
+        className={`${wasmActive ? "h-full w-full cursor-pointer" : "hidden"} ${videoObjectClass}`}
+      />
+
+      {wasmActive && (
+        <div className="pointer-events-auto absolute inset-x-0 bottom-0 flex flex-col gap-1.5 bg-gradient-to-t from-black/85 via-black/50 to-transparent px-4 py-3 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity duration-200">
+          {wasmState.mode === "vod" && wasmState.durationSec > 0 && (
+            <input
+              type="range"
+              min={0}
+              max={wasmState.durationSec}
+              step={1}
+              value={Math.min(wasmState.currentSec, wasmState.durationSec)}
+              onChange={(e) => {
+                const sec = Number(e.target.value);
+                wasmPlayerRef.current?.seek(sec);
+                setWasmState((prev) => ({ ...prev, currentSec: sec }));
+              }}
+              className="w-full accent-white h-1 cursor-pointer"
+            />
+          )}
+          <div className="flex items-center justify-between gap-3 text-xs text-white">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={toggleWasmPlayPause}
+                className="rounded-md p-1.5 hover:bg-white/15 transition"
+                title={wasmState.paused ? "Play" : "Pause"}
+              >
+                {wasmState.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={toggleMute}
+                className="rounded-md p-1.5 hover:bg-white/15 transition"
+                title="Mute (M)"
+              >
+                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={muted ? 0 : volume}
+                onChange={(e) => handleWasmVolume(Number(e.target.value))}
+                className="w-20 accent-white h-1 cursor-pointer"
+              />
+              {wasmState.mode === "vod" && wasmState.durationSec > 0 ? (
+                <span className="font-mono text-[11px] text-zinc-300">
+                  {formatSec(wasmState.currentSec)} / {formatSec(wasmState.durationSec)}
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  LIVE
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="rounded-md p-1.5 hover:bg-white/15 transition"
+              title="Fullscreen (F)"
+            >
+              <Maximize2 className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-5 py-4 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity duration-200">
         <div className="min-w-0">

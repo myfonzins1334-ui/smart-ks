@@ -153,7 +153,8 @@ export async function GET(req: NextRequest) {
 
 async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
   const target = req.nextUrl.searchParams.get("url");
-  const ua = req.nextUrl.searchParams.get("ua") || "IPTVSmartersPro";
+  const initialUa = req.nextUrl.searchParams.get("ua") || "IPTVSmartersPro";
+  let effectiveUa = initialUa;
   const ref = req.nextUrl.searchParams.get("ref") || undefined;
   const incomingCookie = req.nextUrl.searchParams.get("ck") || "";
 
@@ -173,7 +174,7 @@ async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
   }
 
   const headers: Record<string, string> = {
-    "User-Agent": ua,
+    "User-Agent": effectiveUa,
     Accept: "*/*",
   };
   if (ref) headers["Referer"] = ref;
@@ -207,6 +208,27 @@ async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
       ({ response: upstream, finalUrl, cookieJar } = await fetchWithRedirects(
         target,
         headers,
+        upstreamAbort.signal,
+        method,
+        incomingCookie
+      ));
+    } else if (
+      (upstream.status === 403 || upstream.status === 406 || upstream.status === 451) &&
+      !req.nextUrl.searchParams.get("ua") &&
+      !req.signal.aborted
+    ) {
+      // Many public/CDN HLS servers reject IPTV player User-Agents with HTTP 403; retry once with standard browser UA
+      try {
+        await upstream.body?.cancel();
+      } catch {
+        // ignore
+      }
+      effectiveUa =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+      const browserHeaders = { ...headers, "User-Agent": effectiveUa };
+      ({ response: upstream, finalUrl, cookieJar } = await fetchWithRedirects(
+        target,
+        browserHeaders,
         upstreamAbort.signal,
         method,
         incomingCookie
@@ -247,12 +269,17 @@ async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
       const headHeaders = new Headers({
         "Content-Type": looksLikeM3U8 ? "application/vnd.apple.mpegurl" : contentType || "video/mp2t",
         "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
         "Cache-Control": "no-store",
       });
       const cl = upstream.headers.get("content-length");
       if (cl) headHeaders.set("Content-Length", cl);
       const ar = upstream.headers.get("accept-ranges");
-      if (ar) headHeaders.set("Accept-Ranges", ar);
+      if (ar && ar.toLowerCase() !== "none") {
+        headHeaders.set("Accept-Ranges", "bytes");
+      } else if (ar) {
+        headHeaders.set("Accept-Ranges", ar);
+      }
       return new NextResponse(null, { status: upstream.status, headers: headHeaders });
     }
 
@@ -261,7 +288,7 @@ async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
       req.signal.removeEventListener("abort", onClientAbort);
       if (text.trimStart().startsWith("#EXTM3U")) {
         const proxyPrefix = `${req.nextUrl.origin}/api/stream`;
-        const rewritten = rewriteM3U8(text, finalUrl, proxyPrefix, ua, ref, cookieJar || undefined);
+        const rewritten = rewriteM3U8(text, finalUrl, proxyPrefix, effectiveUa, ref, cookieJar || undefined);
         return new NextResponse(rewritten, {
           status: 200,
           headers: {
@@ -283,6 +310,7 @@ async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
     const respHeaders = new Headers();
     respHeaders.set("Content-Type", contentType || "video/mp2t");
     respHeaders.set("Access-Control-Allow-Origin", "*");
+    respHeaders.set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type");
     respHeaders.set("Cache-Control", "no-store");
     respHeaders.set("X-Accel-Buffering", "no");
     const contentLength = upstream.headers.get("content-length");
@@ -290,7 +318,13 @@ async function handleProxy(req: NextRequest, method: "GET" | "HEAD") {
     const contentRange = upstream.headers.get("content-range");
     if (contentRange) respHeaders.set("Content-Range", contentRange);
     const acceptRanges = upstream.headers.get("accept-ranges");
-    if (acceptRanges) respHeaders.set("Accept-Ranges", acceptRanges);
+    if (acceptRanges && acceptRanges.toLowerCase() !== "none") {
+      respHeaders.set("Accept-Ranges", "bytes");
+    } else if (acceptRanges) {
+      respHeaders.set("Accept-Ranges", acceptRanges);
+    } else if (upstream.status === 206 || contentRange) {
+      respHeaders.set("Accept-Ranges", "bytes");
+    }
 
     // Safe ReadableStream wrapper prevents unhandled UND_ERR_SOCKET crashes on mid-stream drops
     const reader = upstream.body?.getReader();

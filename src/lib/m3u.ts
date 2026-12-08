@@ -101,7 +101,7 @@ function detectKind(url: string, group: string, name: string): ContentKind {
   if (
     lowerUrl.includes("/movie/") ||
     lowerUrl.includes("/vod/") ||
-    /\.(mp4|mkv|avi|mov|m4v)(\?|$)/i.test(lowerUrl) ||
+    /\.(mp4|mkv|avi|mov|m4v|flv|wmv|webm)(\?|$)/i.test(lowerUrl) ||
     lowerGroup.includes("movie") ||
     lowerGroup.includes("film") ||
     lowerGroup.includes("vod") ||

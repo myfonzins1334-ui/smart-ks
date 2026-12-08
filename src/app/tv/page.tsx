@@ -44,8 +44,18 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.9";
+const WEB_VERSION = "2.0.10";
 const PAGE_SIZE = 60;
+
+function normalizeChannelVariantKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[⁴ᴷᴴᴰᶠʰᵈᴱⱽᶜʳᵃʷⒻⒽⒹ]+/gu, " ")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\b(4k|uhd|fhd|hd|sd|hevc|h265|raw|backup|vip)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
 
 function compareSemver(a: string, b: string): number {
   const pa = String(a).replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
@@ -701,6 +711,23 @@ export default function TVPlayerPage() {
     setSelectedChannel(filteredChannels[nextIdx]);
     setPage(Math.floor(nextIdx / PAGE_SIZE));
   }, [filteredChannels, selectedChannel]);
+
+  const selectedBackupUrls = useMemo(() => {
+    if (!selectedChannel) return undefined;
+    const merged = [...(selectedChannel.backupUrls ?? [])];
+    const baseKey = normalizeChannelVariantKey(selectedChannel.name);
+    if (baseKey.length >= 3) {
+      for (const ch of channels) {
+        if (ch.id === selectedChannel.id || ch.kind !== selectedChannel.kind) continue;
+        if (ch.url === selectedChannel.url || merged.includes(ch.url)) continue;
+        if (normalizeChannelVariantKey(ch.name) === baseKey) {
+          merged.push(ch.url);
+          if (merged.length >= 6) break;
+        }
+      }
+    }
+    return merged.length > 0 ? merged : undefined;
+  }, [selectedChannel, channels]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -1739,7 +1766,7 @@ export default function TVPlayerPage() {
           {selectedChannel ? (
             <VideoPlayer
               url={selectedChannel.url}
-              backupUrls={selectedChannel.backupUrls}
+              backupUrls={selectedBackupUrls}
               title={selectedChannel.name}
               group={selectedChannel.group}
               userAgent={selectedChannel.userAgent}

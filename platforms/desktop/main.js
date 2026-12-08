@@ -113,7 +113,8 @@ function proxyStreamRequest(
   hops = 0,
   cookieJar = "",
   keepAliveHint = false,
-  retried458 = false
+  retried458 = false,
+  retriedBrowserUa = false
 ) {
   if (hops > 6) {
     res.writeHead(502, { "Access-Control-Allow-Origin": "*" });
@@ -135,8 +136,9 @@ function proxyStreamRequest(
   const useKeepAlive = isLikelyM3u8 || keepAliveHint;
   // Keep-alive pool for HLS chunks; clean dedicated socket for continuous raw .ts live streams
   const agent = useKeepAlive ? (parsed.protocol === "https:" ? httpsAgent : httpAgent) : false;
+  const effectiveUa = ua || "IPTVSmartersPro";
   const headers = {
-    "User-Agent": ua || "IPTVSmartersPro",
+    "User-Agent": effectiveUa,
     Accept: "*/*",
     Connection: useKeepAlive ? "keep-alive" : "close",
   };
@@ -144,9 +146,10 @@ function proxyStreamRequest(
   if (cookieJar) headers["Cookie"] = cookieJar;
   if (req.headers.range) headers["Range"] = req.headers.range;
 
-  const upstreamReq = client.get(
+  const reqMethod = req.method === "HEAD" ? "HEAD" : "GET";
+  const upstreamReq = client.request(
     targetUrl,
-    { headers, agent, timeout: 15000, highWaterMark: 512 * 1024 },
+    { method: reqMethod, headers, agent, timeout: 15000, highWaterMark: 512 * 1024 },
     (upstreamRes) => {
       // Once headers arrive and streaming begins, disable connect timeout so long live streams never cut off
       upstreamReq.setTimeout(0);
@@ -169,10 +172,23 @@ function proxyStreamRequest(
         upstreamRes.resume();
         const retryTimer = setTimeout(() => {
           if (!req.destroyed && !res.writableEnded) {
-            proxyStreamRequest(targetUrl, req, res, ua, ref, hops, nextCookie, useKeepAlive, true);
+            proxyStreamRequest(targetUrl, req, res, ua, ref, hops, nextCookie, useKeepAlive, true, retriedBrowserUa);
           }
         }, 650);
         res.once("close", () => clearTimeout(retryTimer));
+        return;
+      }
+      if (
+        (status === 403 || status === 406 || status === 451) &&
+        !retriedBrowserUa &&
+        effectiveUa === "IPTVSmartersPro" &&
+        !req.destroyed &&
+        !res.writableEnded
+      ) {
+        upstreamRes.resume();
+        const browserUa =
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        proxyStreamRequest(targetUrl, req, res, browserUa, ref, hops, nextCookie, useKeepAlive, retried458, true);
         return;
       }
       if (status >= 300 && status < 400 && upstreamRes.headers.location) {
@@ -183,13 +199,31 @@ function proxyStreamRequest(
         } catch {
           nextUrl = upstreamRes.headers.location;
         }
-        proxyStreamRequest(nextUrl, req, res, ua, ref, hops + 1, nextCookie, useKeepAlive, retried458);
+        proxyStreamRequest(nextUrl, req, res, ua, ref, hops + 1, nextCookie, useKeepAlive, retried458, retriedBrowserUa);
         return;
       }
 
       const contentType = String(upstreamRes.headers["content-type"] || "").toLowerCase();
       const looksLikeM3U8 =
         contentType.includes("mpegurl") || targetUrl.toLowerCase().split("?")[0].endsWith(".m3u8");
+
+      if (reqMethod === "HEAD") {
+        upstreamRes.resume();
+        const headHeaders = {
+          "Content-Type": looksLikeM3U8 ? "application/vnd.apple.mpegurl" : contentType || "video/mp2t",
+          "Access-Control-Allow-Origin": "*",
+          "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
+          "Cache-Control": "no-store",
+        };
+        if (upstreamRes.headers["content-length"]) headHeaders["Content-Length"] = upstreamRes.headers["content-length"];
+        if (upstreamRes.headers["accept-ranges"]) {
+          headHeaders["Accept-Ranges"] =
+            String(upstreamRes.headers["accept-ranges"]).toLowerCase() !== "none" ? "bytes" : "none";
+        }
+        res.writeHead(status, headHeaders);
+        res.end();
+        return;
+      }
 
       if (looksLikeM3U8 && status >= 200 && status < 300) {
         const chunks = [];
@@ -238,6 +272,7 @@ function proxyStreamRequest(
       const respHeaders = {
         "Content-Type": contentType || "video/mp2t",
         "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges, Content-Type",
         "Cache-Control": "no-store",
       };
       if (upstreamRes.headers["content-length"]) {
@@ -247,7 +282,10 @@ function proxyStreamRequest(
         respHeaders["Content-Range"] = upstreamRes.headers["content-range"];
       }
       if (upstreamRes.headers["accept-ranges"]) {
-        respHeaders["Accept-Ranges"] = upstreamRes.headers["accept-ranges"];
+        respHeaders["Accept-Ranges"] =
+          String(upstreamRes.headers["accept-ranges"]).toLowerCase() !== "none" ? "bytes" : "none";
+      } else if (status === 206 || upstreamRes.headers["content-range"]) {
+        respHeaders["Accept-Ranges"] = "bytes";
       }
 
       res.writeHead(status, respHeaders);

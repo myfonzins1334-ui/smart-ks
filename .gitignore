@@ -47,3 +47,7 @@ platforms/android-tv/.gradle/
 platforms/android-tv/app/build/
 platforms/android-tv/build/
 *.jks
+
+# copied at prebuild from @ffmpeg/core
+/public/ffmpeg/ffmpeg-core.js
+/public/ffmpeg/ffmpeg-core.wasm

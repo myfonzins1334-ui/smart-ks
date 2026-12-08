@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "2.0.9";
+const FALLBACK_VERSION = "2.0.10";
 const DEFAULT_NOTES =
-  "Fixes instant channel switching after RTK on M3U & M3U Plus: TS-first zero-lock zapping, keyframe resync, HLS failover & HTTP 458 slot release recovery.";
+  "Universal WASM decoder for Open-GOP High Profile broadcasts, AC3/E-AC3, HEVC & AVI/MKV VOD + HTTP 403/458 auto-recovery across all channels.";
 
 interface GitHubAsset {
   name: string;

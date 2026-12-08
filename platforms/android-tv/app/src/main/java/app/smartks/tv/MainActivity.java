@@ -65,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20009;
-    private static final String CURRENT_VERSION_NAME = "2.0.9";
+    private static final int CURRENT_VERSION_CODE = 20010;
+    private static final String CURRENT_VERSION_NAME = "2.0.10";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -150,6 +150,7 @@ public final class MainActivity extends AppCompatActivity {
     private int currentChannelIdx = -1;
     private int currentBackupAttempt = -1;
     private int currentReconnectAttempt = 0;
+    private boolean usedBrowserUaFallback = false;
     private int unpairedPollCount = 0;
     private boolean startupCompleted = false;
     private boolean publicRegistrationBusy = false;
@@ -663,6 +664,17 @@ public final class MainActivity extends AppCompatActivity {
                             ? ch.backupUrls.get(currentBackupAttempt)
                             : ch.url;
 
+                    // Public HLS hosts often reject IPTV player User-Agents with HTTP 403/406; retry once with Chrome UA
+                    if ((httpCode == 403 || httpCode == 406) && !usedBrowserUaFallback && ch.userAgent.isEmpty()) {
+                        usedBrowserUaFallback = true;
+                        currentReconnectAttempt = 0;
+                        tvPlayerStatus.setText("Retrying with browser compatibility mode...");
+                        showBannerTemporary();
+                        cancelPendingPlayback();
+                        startExoPlayback(ch, activeUrl);
+                        return;
+                    }
+
                     // Up to 2 grace retries on transient HTTP 458 while previous zap socket closes,
                     // or standard backoff for network drops; skip retries on hard HTTP rejects.
                     boolean retry458 = (httpCode == 458 && currentReconnectAttempt < 2);
@@ -981,6 +993,7 @@ public final class MainActivity extends AppCompatActivity {
         currentChannelIdx = index;
         currentBackupAttempt = -1;
         currentReconnectAttempt = 0;
+        usedBrowserUaFallback = false;
         Channel ch = filteredChannels.get(index);
         adapter.setActivePosition(index);
 
@@ -1007,13 +1020,18 @@ public final class MainActivity extends AppCompatActivity {
         player.clearMediaItems();
 
         DefaultMediaSourceFactory sourceFactory = defaultMediaSourceFactory;
-        if (!ch.userAgent.isEmpty() || !ch.referer.isEmpty() || sourceFactory == null) {
+        String effectiveUa = !ch.userAgent.isEmpty()
+                ? ch.userAgent
+                : (usedBrowserUaFallback
+                    ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    : "IPTVSmartersPro");
+        if (!ch.userAgent.isEmpty() || !ch.referer.isEmpty() || usedBrowserUaFallback || sourceFactory == null) {
             DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)
                     .setKeepPostFor302Redirects(true)
                     .setConnectTimeoutMs(10000)
                     .setReadTimeoutMs(20000)
-                    .setUserAgent(ch.userAgent.isEmpty() ? "IPTVSmartersPro" : ch.userAgent);
+                    .setUserAgent(effectiveUa);
 
             if (!ch.referer.isEmpty()) {
                 Map<String, String> headers = new HashMap<>();
