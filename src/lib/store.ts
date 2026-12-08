@@ -63,6 +63,27 @@ async function redisGet(key: string): Promise<string | null> {
   }
 }
 
+async function redisCommand<T = unknown>(args: (string | number)[]): Promise<T | null> {
+  const cfg = getRedisConfig();
+  if (!cfg) return null;
+  try {
+    const res = await fetch(cfg.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(args),
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { result?: T };
+    return data.result ?? null;
+  } catch {
+    return null;
+  }
+}
+
 async function redisSet(key: string, value: string): Promise<boolean> {
   const cfg = getRedisConfig();
   if (!cfg) return false;
@@ -334,4 +355,126 @@ export async function deletePlaylistsForDevice(
   device.updatedAt = new Date().toISOString();
   await persistDevice(device);
   return { ok: true };
+}
+
+export async function listAllDevices(): Promise<DeviceRecord[]> {
+  const byMac = new Map<string, DeviceRecord>();
+
+  ensureLoadedLocal();
+  for (const rec of devices.values()) {
+    byMac.set(normalizeMac(rec.macAddress), rec);
+  }
+
+  if (getRedisConfig()) {
+    let cursor = "0";
+    const keys: string[] = [];
+    for (let page = 0; page < 15; page++) {
+      const scanRes = await redisCommand<[string, string[]]>(["SCAN", cursor, "MATCH", "smartks:mac:*", "COUNT", "200"]);
+      if (!Array.isArray(scanRes) || scanRes.length < 2) break;
+      cursor = String(scanRes[0]);
+      if (Array.isArray(scanRes[1])) {
+        keys.push(...scanRes[1]);
+      }
+      if (cursor === "0" || keys.length >= 2000) break;
+    }
+
+    const uniqueKeys = Array.from(new Set(keys));
+    for (let i = 0; i < uniqueKeys.length; i += 100) {
+      const chunk = uniqueKeys.slice(i, i + 100);
+      const rawList = await redisCommand<(string | null)[]>(["MGET", ...chunk]);
+      if (!Array.isArray(rawList)) continue;
+      for (const item of rawList) {
+        if (typeof item !== "string" || !item) continue;
+        try {
+          const parsed = JSON.parse(item) as DeviceRecord;
+          if (parsed?.macAddress) {
+            byMac.set(normalizeMac(parsed.macAddress), parsed);
+          }
+        } catch {
+          // skip corrupt entry
+        }
+      }
+    }
+  }
+
+  return Array.from(byMac.values()).sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
+}
+
+export async function adminUpsertDevicePlaylist(
+  target: string,
+  playlist: Omit<PlaylistConfig, "id" | "updatedAt">,
+  pinAction?: { mode: "keep" | "clear" | "set"; pin?: string }
+): Promise<{ ok: true; device: DeviceRecord } | { ok: false; error: string; status: number }> {
+  const trimmedTarget = target.trim();
+  let device = await getDeviceByCodeOrId(trimmedTarget);
+  if (!device) {
+    if (!isMacLike(trimmedTarget)) {
+      return {
+        ok: false,
+        error: "Invalid MAC address. Enter all 12 hex characters (e.g. 54:4b:53:xx:xx:xx).",
+        status: 400,
+      };
+    }
+    device = await createOrGetDevice(trimmedTarget);
+  }
+
+  if (pinAction?.mode === "clear") {
+    delete device.pinHash;
+  } else if (pinAction?.mode === "set" && pinAction.pin && pinAction.pin.trim().length >= 4) {
+    device.pinHash = hashPin(pinAction.pin);
+  }
+
+  const now = new Date().toISOString();
+  const newPlaylist: PlaylistConfig = {
+    ...playlist,
+    id: crypto.randomUUID().slice(0, 8),
+    updatedAt: now,
+  };
+  device.playlists = [newPlaylist, ...device.playlists.filter((p) => p.name !== playlist.name)];
+  device.updatedAt = now;
+
+  const saved = await persistDevice(device);
+  if (!saved) {
+    return {
+      ok: false,
+      error: "Database rejected playlist (payload too large).",
+      status: 413,
+    };
+  }
+  return { ok: true, device };
+}
+
+export async function adminClearPin(macOrCode: string): Promise<DeviceRecord | null> {
+  const device = await getDeviceByCodeOrId(macOrCode);
+  if (!device) return null;
+  delete device.pinHash;
+  device.updatedAt = new Date().toISOString();
+  await persistDevice(device);
+  return device;
+}
+
+export async function adminClearPlaylists(macOrCode: string): Promise<DeviceRecord | null> {
+  const device = await getDeviceByCodeOrId(macOrCode);
+  if (!device) return null;
+  device.playlists = [];
+  device.updatedAt = new Date().toISOString();
+  await persistDevice(device);
+  return device;
+}
+
+export async function adminDeleteDevice(macOrCode: string): Promise<boolean> {
+  const device = await getDeviceByCodeOrId(macOrCode);
+  if (!device) return false;
+  const normMac = normalizeMac(device.macAddress);
+  devices.delete(device.deviceId);
+  macIndex.delete(normMac);
+  codeIndex.delete(device.pairingCode.toUpperCase());
+  persistLocal();
+
+  if (getRedisConfig()) {
+    await redisCommand(["DEL", `smartks:mac:${normMac}`, `smartks:code:${device.pairingCode.toUpperCase()}`]);
+  }
+  return true;
 }

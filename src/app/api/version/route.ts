@@ -56,14 +56,28 @@ export async function GET() {
       }
     }
 
+    const findAsset = (matcher: (name: string) => boolean) =>
+      allAssets.find((a) => matcher(a.name.toLowerCase()));
     const findUrl = (matcher: (name: string) => boolean) =>
-      allAssets.find((a) => matcher(a.name.toLowerCase()))?.browser_download_url || null;
+      findAsset(matcher)?.browser_download_url || null;
+    const findSize = (matcher: (name: string) => boolean) =>
+      findAsset(matcher)?.size || null;
 
     const rawNotes = (latest?.body || "")
       .replace(/[#*_`>-]+/g, " ")
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 180);
+
+    const matchAndroid = (n: string) => n.endsWith(".apk");
+    const matchWin = (n: string) => n.endsWith(".exe");
+    const matchMacArm = (n: string) =>
+      (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) &&
+      (n.includes("arm64") || n.includes("apple"));
+    const matchMacX64 = (n: string) =>
+      (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && n.includes("x64");
+    const matchSamsung = (n: string) => n.includes("samsung") && n.endsWith(".zip");
+    const matchLg = (n: string) => n.includes("lg") && n.endsWith(".zip");
 
     return NextResponse.json(
       {
@@ -74,12 +88,20 @@ export async function GET() {
         publishedAt: latest?.published_at || new Date().toISOString(),
         notes: rawNotes || DEFAULT_NOTES,
         downloads: {
-          android: findUrl((n) => n.endsWith(".apk")),
-          windows: findUrl((n) => n.endsWith(".exe")),
-          macos_arm64: findUrl((n) => n.endsWith(".dmg") && (n.includes("arm64") || n.includes("apple"))),
-          macos_x64: findUrl((n) => n.endsWith(".dmg") && n.includes("x64")),
-          samsung: findUrl((n) => n.includes("samsung") && n.endsWith(".zip")),
-          lg: findUrl((n) => n.includes("lg") && n.endsWith(".zip")),
+          android: findUrl(matchAndroid),
+          windows: findUrl(matchWin),
+          macos_arm64: findUrl(matchMacArm),
+          macos_x64: findUrl(matchMacX64),
+          samsung: findUrl(matchSamsung),
+          lg: findUrl(matchLg),
+        },
+        sizes: {
+          android: findSize(matchAndroid),
+          windows: findSize(matchWin),
+          macos_arm64: findSize(matchMacArm),
+          macos_x64: findSize(matchMacX64),
+          samsung: findSize(matchSamsung),
+          lg: findSize(matchLg),
         },
       },
       {
@@ -89,6 +111,7 @@ export async function GET() {
       }
     );
   } catch {
+    const baseDl = `https://github.com/${REPO}/releases/download/v${FALLBACK_VERSION}`;
     return NextResponse.json({
       app: "Smart KS",
       tag: `v${FALLBACK_VERSION}`,
@@ -96,7 +119,15 @@ export async function GET() {
       versionCode: semverToCode(FALLBACK_VERSION),
       publishedAt: new Date().toISOString(),
       notes: DEFAULT_NOTES,
-      downloads: {},
+      downloads: {
+        android: `${baseDl}/Smart-KS-Android-TV-Box.apk`,
+        windows: `${baseDl}/Smart-KS-Windows-Setup.exe`,
+        macos_arm64: `${baseDl}/Smart-KS-macOS-arm64.dmg`,
+        macos_x64: `${baseDl}/Smart-KS-macOS-x64.dmg`,
+        samsung: `${baseDl}/smartks-samsung-tizen.zip`,
+        lg: `${baseDl}/smartks-lg-webos.zip`,
+      },
+      sizes: {},
     });
   }
 }

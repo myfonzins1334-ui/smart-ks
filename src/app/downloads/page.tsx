@@ -17,10 +17,22 @@ import {
 const REPO = "myfonzins1334-ui/smart-ks";
 const RELEASES_BASE = `https://github.com/${REPO}/releases`;
 
-interface ReleaseAsset {
-  name: string;
-  browser_download_url: string;
-  size: number;
+interface DownloadMap {
+  android?: string | null;
+  windows?: string | null;
+  macos_arm64?: string | null;
+  macos_x64?: string | null;
+  samsung?: string | null;
+  lg?: string | null;
+}
+
+interface SizeMap {
+  android?: number | null;
+  windows?: number | null;
+  macos_arm64?: number | null;
+  macos_x64?: number | null;
+  samsung?: number | null;
+  lg?: number | null;
 }
 
 interface BeforeInstallPromptEvent extends Event {
@@ -28,7 +40,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 }
 
-function formatBytes(bytes: number): string {
+function formatBytes(bytes?: number | null): string {
   if (!bytes) return "";
   const mb = bytes / (1024 * 1024);
   if (mb >= 1) return `${mb.toFixed(1)} MB`;
@@ -38,15 +50,8 @@ function formatBytes(bytes: number): string {
 export default function DownloadsPage() {
   const [os, setOs] = useState<"macos" | "windows" | "android" | "other">("other");
   const [releaseTag, setReleaseTag] = useState<string | null>(null);
-  const [assets, setAssets] = useState<ReleaseAsset[]>([]);
-  const [serverDownloads, setServerDownloads] = useState<{
-    android?: string | null;
-    windows?: string | null;
-    macos_arm64?: string | null;
-    macos_x64?: string | null;
-    samsung?: string | null;
-    lg?: string | null;
-  }>({});
+  const [serverDownloads, setServerDownloads] = useState<DownloadMap>({});
+  const [serverSizes, setServerSizes] = useState<SizeMap>({});
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [installedPwa, setInstalledPwa] = useState(false);
 
@@ -57,12 +62,13 @@ export default function DownloadsPage() {
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
 
-    // 1. Reliable cached server /api/version (never fails on GitHub browser IP rate limits)
+    // Reliable cached server /api/version (never hits browser GitHub 403 rate limits)
     fetch("/api/version")
       .then((r) => (r.ok ? r.json() : null))
       .then((ver) => {
         if (ver?.tag) setReleaseTag(ver.tag);
         if (ver?.downloads) setServerDownloads(ver.downloads);
+        if (ver?.sizes) setServerSizes(ver.sizes);
       })
       .catch(() => {})
       .finally(() => {
@@ -72,47 +78,15 @@ export default function DownloadsPage() {
         else if (ua.includes("win")) setOs("windows");
       });
 
-    // 2. Optional live size hydration from GitHub Releases API
-    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=5`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((list) => {
-        if (Array.isArray(list) && list.length > 0) {
-          setReleaseTag(list[0].tag_name);
-          const merged: ReleaseAsset[] = [];
-          for (const rel of list) {
-            if (Array.isArray(rel.assets)) {
-              for (const a of rel.assets) merged.push(a);
-            }
-          }
-          setAssets(merged);
-        }
-      })
-      .catch(() => {});
-
     return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
   }, []);
 
-  function findAsset(matcher: (name: string) => boolean): ReleaseAsset | undefined {
-    return assets.find((a) => matcher(a.name.toLowerCase()));
-  }
-
-  const androidApkAsset = findAsset((n) => n.endsWith(".apk"));
-  const macArmAsset = findAsset(
-    (n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && (n.includes("arm64") || n.includes("apple"))
-  );
-  const macIntelAsset = findAsset(
-    (n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && n.includes("x64")
-  );
-  const winSetupAsset = findAsset((n) => n.endsWith(".exe"));
-  const samsungAsset = findAsset((n) => n.includes("samsung") && n.endsWith(".zip"));
-  const lgAsset = findAsset((n) => n.includes("lg") && n.endsWith(".zip"));
-
-  const androidHref = androidApkAsset?.browser_download_url || serverDownloads.android || `${RELEASES_BASE}/latest`;
-  const macArmHref = macArmAsset?.browser_download_url || serverDownloads.macos_arm64 || `${RELEASES_BASE}/latest`;
-  const macIntelHref = macIntelAsset?.browser_download_url || serverDownloads.macos_x64 || null;
-  const winHref = winSetupAsset?.browser_download_url || serverDownloads.windows || `${RELEASES_BASE}/latest`;
-  const samsungHref = samsungAsset?.browser_download_url || serverDownloads.samsung || `${RELEASES_BASE}/latest`;
-  const lgHref = lgAsset?.browser_download_url || serverDownloads.lg || `${RELEASES_BASE}/latest`;
+  const androidHref = serverDownloads.android || `${RELEASES_BASE}/latest`;
+  const macArmHref = serverDownloads.macos_arm64 || `${RELEASES_BASE}/latest`;
+  const macIntelHref = serverDownloads.macos_x64 || null;
+  const winHref = serverDownloads.windows || `${RELEASES_BASE}/latest`;
+  const samsungHref = serverDownloads.samsung || `${RELEASES_BASE}/latest`;
+  const lgHref = serverDownloads.lg || `${RELEASES_BASE}/latest`;
 
   async function handleInstallPwa() {
     if (!installPrompt) return;
@@ -198,9 +172,9 @@ export default function DownloadsPage() {
                 >
                   <Download className="h-4 w-4" />
                   Download APK
-                  {androidApkAsset ? (
+                  {serverSizes.android ? (
                     <span className="text-[11px] text-zinc-600">
-                      {formatBytes(androidApkAsset.size)}
+                      {formatBytes(serverSizes.android)}
                     </span>
                   ) : null}
                 </a>
@@ -261,8 +235,8 @@ export default function DownloadsPage() {
                 >
                   <Download className="h-4 w-4" />
                   Apple Silicon (.dmg)
-                  {macArmAsset ? (
-                    <span className="text-[11px] text-zinc-600">{formatBytes(macArmAsset.size)}</span>
+                  {serverSizes.macos_arm64 ? (
+                    <span className="text-[11px] text-zinc-600">{formatBytes(serverSizes.macos_arm64)}</span>
                   ) : null}
                 </a>
                 {macIntelHref && macIntelHref !== macArmHref && (
@@ -313,8 +287,8 @@ export default function DownloadsPage() {
                 >
                   <Download className="h-4 w-4" />
                   Windows Setup (.exe)
-                  {winSetupAsset ? (
-                    <span className="text-[11px] text-zinc-600">{formatBytes(winSetupAsset.size)}</span>
+                  {serverSizes.windows ? (
+                    <span className="text-[11px] text-zinc-600">{formatBytes(serverSizes.windows)}</span>
                   ) : null}
                 </a>
               </div>
