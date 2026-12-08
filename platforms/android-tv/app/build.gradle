@@ -1,0 +1,64 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'app.smartks.tv'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "app.smartks.tv"
+        minSdk 21
+        targetSdk 34
+        versionCode 2
+        versionName "1.1.0"
+        multiDexEnabled true
+    }
+
+    signingConfigs {
+        release {
+            def ksFile = file("smartks-release.jks")
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword System.getenv("KS_STORE_PASS") ?: "smartks2026"
+                keyAlias System.getenv("KS_KEY_ALIAS") ?: "smartks"
+                keyPassword System.getenv("KS_KEY_PASS") ?: "smartks2026"
+                v1SigningEnabled true
+                v2SigningEnabled true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            def ksFile = file("smartks-release.jks")
+            if (ksFile.exists()) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.multidex:multidex:2.0.1'
+
+    // Media3 ExoPlayer (Hardware accelerated HLS, MPEG-TS, DASH, SmoothStreaming, MP4, MKV)
+    def media3 = "1.4.1"
+    implementation "androidx.media3:media3-exoplayer:${media3}"
+    implementation "androidx.media3:media3-exoplayer-hls:${media3}"
+    implementation "androidx.media3:media3-exoplayer-dash:${media3}"
+    implementation "androidx.media3:media3-exoplayer-smoothstreaming:${media3}"
+    implementation "androidx.media3:media3-ui:${media3}"
+}

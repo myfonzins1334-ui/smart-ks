@@ -36,7 +36,7 @@ function formatBytes(bytes: number): string {
 }
 
 export default function DownloadsPage() {
-  const [os, setOs] = useState<"macos" | "windows" | "other">("other");
+  const [os, setOs] = useState<"macos" | "windows" | "android" | "other">("other");
   const [releaseTag, setReleaseTag] = useState<string | null>(null);
   const [assets, setAssets] = useState<ReleaseAsset[]>([]);
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -60,7 +60,8 @@ export default function DownloadsPage() {
       .catch(() => {})
       .finally(() => {
         const ua = navigator.userAgent.toLowerCase();
-        if (ua.includes("mac")) setOs("macos");
+        if (ua.includes("android")) setOs("android");
+        else if (ua.includes("mac")) setOs("macos");
         else if (ua.includes("win")) setOs("windows");
       });
 
@@ -71,8 +72,13 @@ export default function DownloadsPage() {
     return assets.find((a) => matcher(a.name.toLowerCase()));
   }
 
-  const macArmAsset = findAsset((n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && (n.includes("arm64") || n.includes("apple")));
-  const macIntelAsset = findAsset((n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && n.includes("x64"));
+  const androidApkAsset = findAsset((n) => n.endsWith(".apk"));
+  const macArmAsset = findAsset(
+    (n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && (n.includes("arm64") || n.includes("apple"))
+  );
+  const macIntelAsset = findAsset(
+    (n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && n.includes("x64")
+  );
   const winSetupAsset = findAsset((n) => n.endsWith(".exe"));
   const samsungAsset = findAsset((n) => n.includes("samsung") && n.endsWith(".zip"));
   const lgAsset = findAsset((n) => n.includes("lg") && n.endsWith(".zip"));
@@ -101,7 +107,7 @@ export default function DownloadsPage() {
               Download Smart KS
             </h1>
             <p className="mt-2 text-[14px] text-zinc-400">
-              Native desktop apps for MacBook and Windows PC, plus Smart TV packages.
+              Built for 100+ Smart TV models, old &amp; new Android Boxes (Android 5–15), MacBook, and Windows PC.
             </p>
           </div>
 
@@ -111,7 +117,7 @@ export default function DownloadsPage() {
               className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200 self-start sm:self-auto"
             >
               <Download className="h-4 w-4" />
-              Install Instant Desktop App
+              Install Instant App
             </button>
           )}
           {installedPwa && (
@@ -120,6 +126,57 @@ export default function DownloadsPage() {
             </span>
           )}
         </div>
+
+        {/* Universal Android TV & Box Featured Card */}
+        <section id="android" className="mt-10">
+          <h2 className="text-[12px] font-medium uppercase tracking-wider text-zinc-500 mb-4">
+            Android TV · Android Box · Fire TV
+          </h2>
+
+          <div
+            className={`rounded-2xl border p-6 bg-[#0A0A0D] transition ${
+              os === "android" ? "border-white/25" : "border-white/[0.08]"
+            }`}
+          >
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+              <div className="space-y-2 max-w-xl">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03]">
+                    <Smartphone className="h-5 w-5 text-white" />
+                  </div>
+                  <div>
+                    <h3 className="text-[16px] font-semibold text-white">
+                      Smart KS for Android (Universal APK)
+                    </h3>
+                    <p className="text-[12px] text-zinc-500">
+                      Android 5.0 – 15 · Low-RAM 1GB Ready · Native ExoPlayer (HLS, MPEG-TS, M3U Plus)
+                    </p>
+                  </div>
+                </div>
+                <p className="text-[13px] leading-relaxed text-zinc-400 pt-1">
+                  Ultra-lightweight native app engineered for slow CPUs and 1 GB RAM boxes (MXQ,
+                  X96, TX3, Mi Box, Shield, Firestick, Sony, Philips, TCL). Full D-Pad remote support
+                  and permanent MAC address.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-2.5 shrink-0">
+                <a
+                  href={androidApkAsset?.browser_download_url || `${RELEASES_BASE}/latest`}
+                  className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-[13px] font-medium text-black transition hover:bg-zinc-200"
+                >
+                  <Download className="h-4 w-4" />
+                  Download APK
+                  {androidApkAsset ? (
+                    <span className="text-[11px] text-zinc-600">
+                      {formatBytes(androidApkAsset.size)}
+                    </span>
+                  ) : null}
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
 
         {/* Desktop Apps (macOS & Windows) */}
         <section className="mt-10">
@@ -164,7 +221,7 @@ export default function DownloadsPage() {
                   className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200"
                 >
                   <Download className="h-4 w-4" />
-                  Apple Silicon (Mac App)
+                  Apple Silicon (.dmg)
                   {macArmAsset ? (
                     <span className="text-[11px] text-zinc-600">{formatBytes(macArmAsset.size)}</span>
                   ) : null}
@@ -174,7 +231,7 @@ export default function DownloadsPage() {
                     href={macIntelAsset.browser_download_url}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-2.5 text-[13px] font-medium text-zinc-200 transition hover:bg-white/[0.07]"
                   >
-                    Intel Mac
+                    Intel (.dmg)
                   </a>
                 )}
               </div>
@@ -226,10 +283,10 @@ export default function DownloadsPage() {
           </div>
         </section>
 
-        {/* Smart TV & Streaming Devices */}
-        <section className="mt-12">
+        {/* Smart TVs */}
+        <section className="mt-10">
           <h2 className="text-[12px] font-medium uppercase tracking-wider text-zinc-500 mb-4">
-            Smart TV &amp; Streaming Boxes
+            Smart TVs (100+ Models)
           </h2>
 
           <div className="divide-y divide-white/[0.07] overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0A0A0D]">
@@ -240,7 +297,7 @@ export default function DownloadsPage() {
                 <div>
                   <h3 className="text-[15px] font-semibold text-white">Samsung Smart TV (Tizen OS)</h3>
                   <p className="mt-1 text-[13px] text-zinc-400">
-                    Unzip to a FAT32 USB flash drive and insert into your Samsung TV to install under My Apps.
+                    J, K, M, N, Q, R, T, A, B, C, D series · Unzip to a FAT32 USB flash drive to install.
                   </p>
                 </div>
               </div>
@@ -258,7 +315,7 @@ export default function DownloadsPage() {
               <div className="flex items-start gap-3.5">
                 <Tv className="h-5 w-5 text-zinc-400 mt-0.5 shrink-0" />
                 <div>
-                  <h3 className="text-[15px] font-semibold text-white">LG Smart TV (webOS)</h3>
+                  <h3 className="text-[15px] font-semibold text-white">LG Smart TV (webOS 3.0 – 24)</h3>
                   <p className="mt-1 text-[13px] text-zinc-400">
                     Install via LG webOS Developer Mode (<code className="text-zinc-300">ares-package</code>) or LG Seller Lounge.
                   </p>
@@ -273,34 +330,16 @@ export default function DownloadsPage() {
               </a>
             </div>
 
-            {/* Android TV / Fire TV */}
-            <div id="android" className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-start gap-3.5">
-                <Smartphone className="h-5 w-5 text-zinc-400 mt-0.5 shrink-0" />
-                <div>
-                  <h3 className="text-[15px] font-semibold text-white">Android TV / Android Box / Fire TV</h3>
-                  <p className="mt-1 text-[13px] text-zinc-400">
-                    Open <code className="text-zinc-300">/tv</code> directly in TV Browser or Downloader app for instant remote-ready playback.
-                  </p>
-                </div>
-              </div>
-              <Link
-                href="/tv"
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 py-2 text-[12px] font-medium text-white hover:bg-white/[0.09] transition shrink-0 self-start sm:self-center"
-              >
-                Open TV Mode
-                <ArrowUpRight className="h-3.5 w-3.5" />
-              </Link>
-            </div>
-
-            {/* Web Browser */}
+            {/* Hisense / Philips / Sony / Any TV Browser */}
             <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-start gap-3.5">
                 <Globe className="h-5 w-5 text-zinc-400 mt-0.5 shrink-0" />
                 <div>
-                  <h3 className="text-[15px] font-semibold text-white">Web Player (Zero Install)</h3>
+                  <h3 className="text-[15px] font-semibold text-white">
+                    Hisense VIDAA · Philips · Sony · Panasonic · Any TV Browser
+                  </h3>
                   <p className="mt-1 text-[13px] text-zinc-400">
-                    Works instantly in Chrome, Safari, Edge, or any Smart TV browser.
+                    Low-RAM Lite Mode built in — open <code className="text-zinc-300">/tv</code> directly in your TV browser with full remote key support.
                   </p>
                 </div>
               </div>
@@ -314,7 +353,7 @@ export default function DownloadsPage() {
           </div>
 
           <div className="mt-6 flex items-center justify-between text-[12px] text-zinc-500">
-            <span>All desktop &amp; TV packages are automatically built and published via GitHub Releases.</span>
+            <span>All native APK, macOS, Windows, and TV builds are hosted 24/7 on GitHub Releases.</span>
             <a
               href={RELEASES_BASE}
               target="_blank"

@@ -1,4 +1,4 @@
-import { Channel, ContentKind, ParsedPlaylistResponse } from "./types";
+import type { Channel, ContentKind, ParsedPlaylistResponse } from "./types";
 
 function detectKind(url: string, group: string, name: string): ContentKind {
   const lowerUrl = url.toLowerCase();
@@ -9,19 +9,20 @@ function detectKind(url: string, group: string, name: string): ContentKind {
     lowerUrl.includes("/series/") ||
     lowerGroup.includes("series") ||
     lowerGroup.includes("serial") ||
-    /s\d{1,2}\s*e\d{1,2}/i.test(lowerName)
+    lowerGroup.includes("shows") ||
+    /\bs\d{1,2}\s*e\d{1,2}\b/i.test(lowerName)
   ) {
     return "series";
   }
 
   if (
     lowerUrl.includes("/movie/") ||
-    lowerUrl.endsWith(".mp4") ||
-    lowerUrl.endsWith(".mkv") ||
-    lowerUrl.endsWith(".avi") ||
+    lowerUrl.includes("/vod/") ||
+    /\.(mp4|mkv|avi|mov|m4v)(\?|$)/i.test(lowerUrl) ||
     lowerGroup.includes("movie") ||
     lowerGroup.includes("film") ||
-    lowerGroup.includes("vod")
+    lowerGroup.includes("vod") ||
+    lowerGroup.includes("cinema")
   ) {
     return "movie";
   }
@@ -29,60 +30,176 @@ function detectKind(url: string, group: string, name: string): ContentKind {
   return "live";
 }
 
-function extractAttr(line: string, attr: string): string | undefined {
-  const regex = new RegExp(`${attr}="([^"]*)"`, "i");
-  const match = line.match(regex);
-  return match?.[1]?.trim() || undefined;
+function parseAttributes(header: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  // Matches key="value", key='value', or key=value (M3U & M3U_PLUS)
+  const regex = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(header)) !== null) {
+    const key = match[1].toLowerCase();
+    const val = (match[2] ?? match[3] ?? match[4] ?? "").trim();
+    if (val) attrs[key] = val;
+  }
+  return attrs;
+}
+
+function splitPipeHeaders(rawUrl: string): {
+  url: string;
+  userAgent?: string;
+  referer?: string;
+} {
+  const pipeIdx = rawUrl.indexOf("|");
+  if (pipeIdx === -1) return { url: rawUrl };
+
+  const url = rawUrl.slice(0, pipeIdx).trim();
+  const paramStr = rawUrl.slice(pipeIdx + 1);
+  let userAgent: string | undefined;
+  let referer: string | undefined;
+
+  for (const part of paramStr.split("&")) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const k = part.slice(0, eq).trim().toLowerCase();
+    const v = decodeURIComponent(part.slice(eq + 1).trim());
+    if (k === "user-agent") userAgent = v;
+    if (k === "referer" || k === "referrer") referer = v;
+  }
+
+  return { url, userAgent, referer };
 }
 
 /**
- * Parses raw M3U / M3U8 text into structured channels and category groups.
+ * Full M3U & M3U_PLUS parser supporting:
+ * - #EXTM3U header EPG tags (url-tvg, x-tvg-url)
+ * - #EXTINF attributes (tvg-id, tvg-name, tvg-logo, group-title, tvg-chno, catchup*)
+ * - #EXTGRP category lines
+ * - #EXTVLCOPT (http-user-agent, http-referrer)
+ * - Pipe headers (url|User-Agent=...&Referer=...)
+ * - Streams over http/https/rtmp/rtsp/mms
  */
-export function parseM3UText(rawText: string, maxChannels = 8000): ParsedPlaylistResponse {
+export function parseM3UText(rawText: string, maxChannels = 25000): ParsedPlaylistResponse {
   const lines = rawText.split(/\r?\n/);
   const channels: Channel[] = [];
   const groupSet = new Set<string>();
+
+  let detectedEpgUrl: string | undefined;
+  let isM3UPlus = false;
 
   let currentMeta: {
     name: string;
     logo?: string;
     group: string;
     tvgId?: string;
+    channelNumber?: string;
+    catchup?: string;
+    catchupDays?: string;
+    userAgent?: string;
+    referer?: string;
   } | null = null;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
 
+    if (line.startsWith("#EXTM3U")) {
+      const headerAttrs = parseAttributes(line.slice(7));
+      detectedEpgUrl =
+        headerAttrs["url-tvg"] ||
+        headerAttrs["x-tvg-url"] ||
+        headerAttrs["tvg-url"] ||
+        detectedEpgUrl;
+      if (detectedEpgUrl) isM3UPlus = true;
+      continue;
+    }
+
     if (line.startsWith("#EXTINF:")) {
-      const commaIdx = line.lastIndexOf(",");
-      const rawName = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Unknown Channel";
-      const tvgName = extractAttr(line, "tvg-name");
-      const tvgLogo = extractAttr(line, "tvg-logo");
-      const tvgId = extractAttr(line, "tvg-id");
-      const groupTitle = extractAttr(line, "group-title") || "General";
+      // Find comma outside quotes for channel display name
+      let inQuotes = false;
+      let quoteChar = "";
+      let commaIdx = -1;
+      for (let j = 8; j < line.length; j++) {
+        const ch = line[j];
+        if ((ch === '"' || ch === "'") && (!inQuotes || ch === quoteChar)) {
+          inQuotes = !inQuotes;
+          quoteChar = inQuotes ? ch : "";
+        } else if (ch === "," && !inQuotes) {
+          commaIdx = j;
+          break;
+        }
+      }
+
+      const attrSection = commaIdx !== -1 ? line.slice(8, commaIdx) : line.slice(8);
+      const rawName = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "";
+      const attrs = parseAttributes(attrSection);
+
+      if (attrs["group-title"] || attrs["tvg-logo"] || attrs["tvg-id"] || attrs["catchup"]) {
+        isM3UPlus = true;
+      }
 
       currentMeta = {
-        name: rawName || tvgName || "Unknown Channel",
-        logo: tvgLogo,
-        group: groupTitle,
-        tvgId,
+        name: rawName || attrs["tvg-name"] || "Unknown Channel",
+        logo: attrs["tvg-logo"],
+        group: attrs["group-title"] || "General",
+        tvgId: attrs["tvg-id"],
+        channelNumber: attrs["tvg-chno"] || attrs["chno"],
+        catchup: attrs["catchup"],
+        catchupDays: attrs["catchup-days"],
       };
-    } else if (!line.startsWith("#") && /^https?:\/\//i.test(line)) {
+      continue;
+    }
+
+    if (line.startsWith("#EXTGRP:")) {
+      const grp = line.slice(8).trim();
+      if (grp) {
+        isM3UPlus = true;
+        if (currentMeta) {
+          currentMeta.group = grp;
+        } else {
+          currentMeta = { name: "", group: grp };
+        }
+      }
+      continue;
+    }
+
+    if (line.startsWith("#EXTVLCOPT:")) {
+      const opt = line.slice(11).trim();
+      const eq = opt.indexOf("=");
+      if (eq !== -1 && currentMeta) {
+        const k = opt.slice(0, eq).trim().toLowerCase();
+        const v = opt.slice(eq + 1).trim();
+        if (k === "http-user-agent") currentMeta.userAgent = v;
+        if (k === "http-referrer" || k === "http-referer") currentMeta.referer = v;
+      }
+      continue;
+    }
+
+    if (line.startsWith("#")) {
+      continue;
+    }
+
+    if (/^(https?|rtmps?|rtsp|mms):\/\//i.test(line)) {
+      const parsedUrl = splitPipeHeaders(line);
       const meta = currentMeta ?? {
         name: `Channel ${channels.length + 1}`,
         group: "General",
       };
-      const kind = detectKind(line, meta.group, meta.name);
-      groupSet.add(meta.group);
+      const groupName = meta.group || "General";
+      const displayName = meta.name || `Channel ${channels.length + 1}`;
+      const kind = detectKind(parsedUrl.url, groupName, displayName);
+      groupSet.add(groupName);
 
       channels.push({
         id: `ch-${channels.length + 1}`,
-        name: meta.name,
-        url: line,
+        name: displayName,
+        url: parsedUrl.url,
         logo: meta.logo,
-        group: meta.group,
+        group: groupName,
         tvgId: meta.tvgId,
+        channelNumber: meta.channelNumber,
+        catchup: meta.catchup,
+        catchupDays: meta.catchupDays,
+        userAgent: meta.userAgent || parsedUrl.userAgent,
+        referer: meta.referer || parsedUrl.referer,
         kind,
       });
 
@@ -91,22 +208,32 @@ export function parseM3UText(rawText: string, maxChannels = 8000): ParsedPlaylis
     }
   }
 
-  const stats = {
-    total: channels.length,
-    live: channels.filter((c) => c.kind === "live").length,
-    movies: channels.filter((c) => c.kind === "movie").length,
-    series: channels.filter((c) => c.kind === "series").length,
-  };
+  let live = 0;
+  let movies = 0;
+  let series = 0;
+  for (let i = 0; i < channels.length; i++) {
+    const k = channels[i].kind;
+    if (k === "live") live++;
+    else if (k === "movie") movies++;
+    else series++;
+  }
 
   return {
     channels,
     groups: Array.from(groupSet).sort((a, b) => a.localeCompare(b)),
-    stats,
+    detectedEpgUrl,
+    format: isM3UPlus ? "m3u_plus" : "m3u",
+    stats: {
+      total: channels.length,
+      live,
+      movies,
+      series,
+    },
   };
 }
 
 /**
- * Builds a standard M3U URL from Xtream Codes credentials.
+ * Builds a standard M3U Plus URL from Xtream Codes credentials.
  */
 export function buildXtreamM3UUrl(host: string, user: string, pass: string): string {
   const cleanHost = host.trim().replace(/\/+$/, "");
@@ -115,7 +242,7 @@ export function buildXtreamM3UUrl(host: string, user: string, pass: string): str
     username: user.trim(),
     password: pass.trim(),
     type: "m3u_plus",
-    output: "ts",
+    output: "m3u8",
   });
   return `${normalizedHost}/get.php?${params.toString()}`;
 }

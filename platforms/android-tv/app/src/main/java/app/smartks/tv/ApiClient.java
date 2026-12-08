@@ -1,0 +1,122 @@
+package app.smartks.tv;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Lightweight zero-dependency HTTP client for Smart KS cloud APIs.
+ * Keeps APK tiny and RAM usage minimal on older 1GB Android Boxes.
+ */
+public final class ApiClient {
+    public static final String BASE_URL = "https://smart-ks-b7us.vercel.app";
+
+    public static final class PlaylistResult {
+        public final List<Channel> channels;
+        public final List<String> groups;
+
+        public PlaylistResult(List<Channel> channels, List<String> groups) {
+            this.channels = channels;
+            this.groups = groups;
+        }
+    }
+
+    public static JSONObject registerDevice(String mac) throws Exception {
+        JSONObject payload = new JSONObject();
+        payload.put("mac", mac);
+        return requestJson("POST", BASE_URL + "/api/pair", payload.toString());
+    }
+
+    public static JSONObject getDeviceStatus(String mac) throws Exception {
+        String encoded = URLEncoder.encode(mac, "UTF-8");
+        return requestJson("GET", BASE_URL + "/api/pair?mac=" + encoded, null);
+    }
+
+    public static PlaylistResult fetchParsedPlaylist(JSONObject playlistConfig) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("sourceType", playlistConfig.optString("sourceType", "m3u_url"));
+        if (playlistConfig.has("m3uUrl")) body.put("m3uUrl", playlistConfig.optString("m3uUrl"));
+        if (playlistConfig.has("m3uText")) body.put("m3uText", playlistConfig.optString("m3uText"));
+        if (playlistConfig.has("xtreamHost")) body.put("xtreamHost", playlistConfig.optString("xtreamHost"));
+        if (playlistConfig.has("xtreamUser")) body.put("xtreamUser", playlistConfig.optString("xtreamUser"));
+        if (playlistConfig.has("xtreamPass")) body.put("xtreamPass", playlistConfig.optString("xtreamPass"));
+        body.put("maxChannels", 25000);
+
+        JSONObject res = requestJson("POST", BASE_URL + "/api/m3u", body.toString());
+        JSONArray chArr = res.optJSONArray("channels");
+        JSONArray grpArr = res.optJSONArray("groups");
+
+        List<Channel> channels = new ArrayList<>(chArr != null ? chArr.length() : 0);
+        if (chArr != null) {
+            for (int i = 0; i < chArr.length(); i++) {
+                JSONObject o = chArr.getJSONObject(i);
+                channels.add(new Channel(
+                        o.optString("name", "Channel " + (i + 1)),
+                        o.optString("url", ""),
+                        o.optString("group", "General"),
+                        o.optString("userAgent", ""),
+                        o.optString("referer", "")
+                ));
+            }
+        }
+
+        List<String> groups = new ArrayList<>();
+        groups.add("All");
+        if (grpArr != null) {
+            for (int i = 0; i < grpArr.length(); i++) {
+                String g = grpArr.optString(i, "");
+                if (!g.isEmpty()) groups.add(g);
+            }
+        }
+
+        return new PlaylistResult(channels, groups);
+    }
+
+    private static JSONObject requestJson(String method, String urlStr, String jsonBody) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        try {
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(25000);
+            conn.setRequestProperty("Accept", "application/json");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/1.1");
+
+            if (jsonBody != null) {
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bytes);
+                }
+            }
+
+            int code = conn.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            StringBuilder sb = new StringBuilder();
+            if (stream != null) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        sb.append(line);
+                    }
+                }
+            }
+
+            if (code < 200 || code >= 300) {
+                throw new Exception("HTTP " + code + ": " + sb);
+            }
+            return new JSONObject(sb.toString());
+        } finally {
+            conn.disconnect();
+        }
+    }
+}

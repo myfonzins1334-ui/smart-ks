@@ -14,21 +14,29 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Play,
+  Zap,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 const FAVORITES_KEY = "smartks_favorites";
 const MAC_KEY = "smartks_mac_address";
+const LITE_KEY = "smartks_lite_mode";
+const PAGE_SIZE = 60;
 
 export default function TVPlayerPage() {
   const [macAddress, setMacAddress] = useState<string>("");
   const [playlists, setPlaylists] = useState<PlaylistConfig[]>([]);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [groups, setGroups] = useState<string[]>([]);
+  const [playlistFormat, setPlaylistFormat] = useState<string>("m3u");
   const [activeKind, setActiveKind] = useState<"all" | ContentKind | "favorites">("all");
   const [selectedGroup, setSelectedGroup] = useState<string>("All");
   const [searchQuery, setSearchQuery] = useState("");
+  const [page, setPage] = useState(0);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [favorites, setFavorites] = useState<string[]>([]);
+  const [liteMode, setLiteMode] = useState(false);
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showMacOverlay, setShowMacOverlay] = useState(false);
@@ -57,6 +65,8 @@ export default function TVPlayerPage() {
       } else {
         setChannels(data.channels || []);
         setGroups(["All", ...(data.groups || [])]);
+        setPlaylistFormat(data.format || "m3u");
+        setPage(0);
         if (data.channels?.length > 0) {
           setSelectedChannel(data.channels[0]);
         }
@@ -99,6 +109,12 @@ export default function TVPlayerPage() {
         try {
           const savedFavs = localStorage.getItem(FAVORITES_KEY);
           if (savedFavs) setFavorites(JSON.parse(savedFavs));
+          const savedLite = localStorage.getItem(LITE_KEY);
+          const lowMemDevice =
+            typeof navigator !== "undefined" &&
+            "deviceMemory" in navigator &&
+            Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory) <= 2;
+          setLiteMode(savedLite ? savedLite === "1" : lowMemDevice);
         } catch {
           // ignore
         }
@@ -124,48 +140,73 @@ export default function TVPlayerPage() {
   }, [macAddress, playlists.length, refreshFromServer]);
 
   const filteredChannels = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return channels.filter((ch) => {
       if (activeKind === "favorites" && !favorites.includes(ch.url)) return false;
       if (activeKind !== "all" && activeKind !== "favorites" && ch.kind !== activeKind)
         return false;
       if (selectedGroup !== "All" && ch.group !== selectedGroup) return false;
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        if (!ch.name.toLowerCase().includes(q) && !ch.group.toLowerCase().includes(q)) {
-          return false;
-        }
+      if (q && !ch.name.toLowerCase().includes(q) && !ch.group.toLowerCase().includes(q)) {
+        return false;
       }
       return true;
     });
   }, [channels, activeKind, selectedGroup, searchQuery, favorites]);
 
+  const totalPages = Math.max(1, Math.ceil(filteredChannels.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const visibleChannels = useMemo(() => {
+    const start = safePage * PAGE_SIZE;
+    return filteredChannels.slice(start, start + PAGE_SIZE);
+  }, [filteredChannels, safePage]);
+
+  // Universal Smart TV Remote & Keyboard Handler (Samsung Tizen, LG webOS, Android TV, Hisense, Philips, PC)
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (document.activeElement?.tagName === "INPUT") return;
-      if (e.key === "0" && macAddress) {
-        e.preventDefault();
-        void refreshFromServer(macAddress);
+      const kc = e.keyCode;
+
+      // Key "0" -> Reload playlist (SIPTV standard)
+      if (e.key === "0" || kc === 48) {
+        if (macAddress) {
+          e.preventDefault();
+          void refreshFromServer(macAddress);
+        }
         return;
       }
+
+      // Back / Return key on Samsung (10009), LG (461), Android/Browser (Escape/Backspace)
+      if (kc === 10009 || kc === 461 || e.key === "Escape") {
+        if (channels.length > 0) {
+          e.preventDefault();
+          setSidebarOpen((v) => !v);
+        }
+        return;
+      }
+
       if (e.key.toLowerCase() === "s" && channels.length > 0) {
         e.preventDefault();
         setSidebarOpen((v) => !v);
         return;
       }
+
       if (!filteredChannels.length) return;
       const idx = selectedChannel
         ? filteredChannels.findIndex((c) => c.id === selectedChannel.id)
         : 0;
 
-      if (e.key === "ArrowDown") {
+      // Channel Down / ArrowDown (Samsung 428, LG 34, Android 167)
+      if (e.key === "ArrowDown" || kc === 428 || kc === 34 || kc === 167) {
         e.preventDefault();
-        const next = filteredChannels[(idx + 1) % filteredChannels.length];
-        setSelectedChannel(next);
-      } else if (e.key === "ArrowUp") {
+        const nextIdx = (idx + 1) % filteredChannels.length;
+        setSelectedChannel(filteredChannels[nextIdx]);
+        setPage(Math.floor(nextIdx / PAGE_SIZE));
+      } else if (e.key === "ArrowUp" || kc === 427 || kc === 33 || kc === 166) {
+        // Channel Up / ArrowUp (Samsung 427, LG 33, Android 166)
         e.preventDefault();
-        const prev =
-          filteredChannels[(idx - 1 + filteredChannels.length) % filteredChannels.length];
-        setSelectedChannel(prev);
+        const prevIdx = (idx - 1 + filteredChannels.length) % filteredChannels.length;
+        setSelectedChannel(filteredChannels[prevIdx]);
+        setPage(Math.floor(prevIdx / PAGE_SIZE));
       }
     }
     window.addEventListener("keydown", onKeyDown);
@@ -179,6 +220,16 @@ export default function TVPlayerPage() {
     setFavorites(next);
     try {
       localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }
+
+  function toggleLiteMode() {
+    const next = !liteMode;
+    setLiteMode(next);
+    try {
+      localStorage.setItem(LITE_KEY, next ? "1" : "0");
     } catch {
       // ignore
     }
@@ -242,7 +293,7 @@ export default function TVPlayerPage() {
                 </h1>
                 <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-400">
                   Open <span className="font-mono text-zinc-200">{origin}/mylist</span> on your
-                  phone or browser, enter this MAC, and send your M3U or Xtream playlist.
+                  phone or browser, enter this MAC, and send your M3U, M3U Plus, or Xtream list.
                 </p>
               </div>
 
@@ -314,7 +365,10 @@ export default function TVPlayerPage() {
             ).map((tab) => (
               <button
                 key={tab.id}
-                onClick={() => setActiveKind(tab.id)}
+                onClick={() => {
+                  setActiveKind(tab.id);
+                  setPage(0);
+                }}
                 className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition ${
                   activeKind === tab.id
                     ? "bg-white text-black"
@@ -333,11 +387,27 @@ export default function TVPlayerPage() {
             <input
               type="text"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(0);
+              }}
               placeholder="Search..."
-              className="w-36 sm:w-52 rounded-lg border border-white/[0.08] bg-[#0A0A0D] pl-8 pr-3 py-1.5 text-[12px] text-white placeholder:text-zinc-500 focus:border-white/25 focus:outline-none"
+              className="w-32 sm:w-48 rounded-lg border border-white/[0.08] bg-[#0A0A0D] pl-8 pr-3 py-1.5 text-[12px] text-white placeholder:text-zinc-500 focus:border-white/25 focus:outline-none"
             />
           </div>
+
+          <button
+            onClick={toggleLiteMode}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition ${
+              liteMode
+                ? "border-white/30 bg-white text-black"
+                : "border-white/[0.08] bg-[#0A0A0D] text-zinc-400 hover:text-white"
+            }`}
+            title="Low-RAM Fast Mode (disables logos for older TVs)"
+          >
+            <Zap className="h-3 w-3" />
+            <span className="hidden lg:inline">Lite</span>
+          </button>
 
           <button
             onClick={() => macAddress && refreshFromServer(macAddress)}
@@ -364,7 +434,10 @@ export default function TVPlayerPage() {
             <div className="border-b border-white/[0.07] p-2.5">
               <select
                 value={selectedGroup}
-                onChange={(e) => setSelectedGroup(e.target.value)}
+                onChange={(e) => {
+                  setSelectedGroup(e.target.value);
+                  setPage(0);
+                }}
                 className="w-full rounded-lg border border-white/[0.08] bg-[#0C0C10] px-3 py-1.5 text-[12px] font-medium text-zinc-200 focus:border-white/25 focus:outline-none"
               >
                 {groups.map((g) => (
@@ -376,25 +449,27 @@ export default function TVPlayerPage() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
-              {filteredChannels.slice(0, 400).map((ch) => {
+              {visibleChannels.map((ch) => {
                 const isSelected = selectedChannel?.id === ch.id;
                 const isFav = favorites.includes(ch.url);
                 return (
                   <div
                     key={ch.id}
                     onClick={() => setSelectedChannel(ch)}
-                    className={`group flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[12px] transition ${
+                    className={`group flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[12px] ${
                       isSelected
                         ? "bg-white/[0.1] text-white"
                         : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      {ch.logo ? (
+                      {!liteMode && ch.logo ? (
                         // eslint-disable-next-line @next/next/no-img-element
                         <img
                           src={ch.logo}
                           alt=""
+                          loading="lazy"
+                          decoding="async"
                           className="h-6 w-6 rounded bg-black/50 object-contain shrink-0"
                           onError={(e) => {
                             (e.target as HTMLImageElement).style.display = "none";
@@ -402,7 +477,7 @@ export default function TVPlayerPage() {
                         />
                       ) : (
                         <div className="flex h-6 w-6 items-center justify-center rounded bg-white/[0.05] text-[9px] font-mono text-zinc-500 shrink-0">
-                          TV
+                          {ch.channelNumber || "TV"}
                         </div>
                       )}
                       <div className="truncate">
@@ -417,7 +492,7 @@ export default function TVPlayerPage() {
                         e.stopPropagation();
                         toggleFavorite(ch.url);
                       }}
-                      className={`p-1 rounded transition ${
+                      className={`p-1 rounded ${
                         isFav
                           ? "text-white"
                           : "text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-zinc-300"
@@ -428,16 +503,41 @@ export default function TVPlayerPage() {
                   </div>
                 );
               })}
-              {filteredChannels.length === 0 && (
+              {visibleChannels.length === 0 && (
                 <div className="p-6 text-center text-[12px] text-zinc-500">
                   No matching channels.
                 </div>
               )}
             </div>
 
-            <div className="border-t border-white/[0.07] px-3 py-2 text-[10px] font-mono text-zinc-500 flex justify-between">
-              <span>{filteredChannels.length} channels</span>
-              <span>↑/↓ · 0 reload · S hide</span>
+            {/* Pagination Footer for Low-RAM Devices */}
+            <div className="border-t border-white/[0.07] px-3 py-2 text-[10px] font-mono text-zinc-500 flex items-center justify-between">
+              <span>
+                {filteredChannels.length} · {playlistFormat.toUpperCase()}
+              </span>
+              {totalPages > 1 ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    disabled={safePage === 0}
+                    className="rounded p-0.5 hover:bg-white/10 disabled:opacity-30"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span>
+                    {safePage + 1}/{totalPages}
+                  </span>
+                  <button
+                    onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                    disabled={safePage >= totalPages - 1}
+                    className="rounded p-0.5 hover:bg-white/10 disabled:opacity-30"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <span>↑/↓ · 0 reload</span>
+              )}
             </div>
           </aside>
         )}

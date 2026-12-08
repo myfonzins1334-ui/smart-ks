@@ -9,6 +9,11 @@ export interface Channel {
   logo?: string;
   group: string;
   tvgId?: string;
+  channelNumber?: string;
+  catchup?: string;
+  catchupDays?: string;
+  userAgent?: string;
+  referer?: string;
   kind: ContentKind;
 }
 
@@ -41,6 +46,8 @@ export interface DeviceRecord {
 export interface ParsedPlaylistResponse {
   channels: Channel[];
   groups: string[];
+  detectedEpgUrl?: string;
+  format: "m3u" | "m3u_plus";
   stats: {
     total: number;
     live: number;

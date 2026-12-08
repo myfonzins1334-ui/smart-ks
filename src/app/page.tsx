@@ -39,7 +39,7 @@ export default function HomePage() {
     },
     {
       name: "Android TV & Box",
-      subtitle: "Fire TV · Google TV",
+      subtitle: "Android 5–15 · Universal APK",
       href: "/downloads#android",
       icon: Smartphone,
     },
@@ -87,8 +87,8 @@ export default function HomePage() {
             </h1>
 
             <p className="mt-5 text-[15px] sm:text-[17px] leading-relaxed text-zinc-400">
-              Stream your own M3U and Xtream playlists on Smart TV, MacBook, and Windows PC.
-              Managed remotely by MAC address — fast, quiet, and completely free.
+              Stream your own M3U, M3U Plus, and Xtream playlists on 100+ Smart TVs, Android
+              Boxes, MacBook, and Windows PC. Managed by MAC address — fast, minimal, and free.
             </p>
 
             <div className="mt-9 flex flex-wrap items-center justify-center gap-3">

@@ -24,15 +24,23 @@ export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
     if (!video || !url) return;
 
     let hls: Hls | null = null;
-    const isHls =
-      url.toLowerCase().includes(".m3u8") ||
-      !url.toLowerCase().match(/\.(mp4|mkv|webm)$/);
+    let recoveredMedia = false;
 
-    if (isHls && Hls.isSupported()) {
+    const lower = url.toLowerCase();
+    const isDirectFile = /\.(mp4|mkv|webm|mov|m4v)(\?|$)/i.test(lower);
+    const useHls = !isDirectFile && Hls.isSupported();
+
+    if (useHls) {
+      // Low-RAM Smart TV tuned HLS.js configuration
       hls = new Hls({
         enableWorker: true,
         lowLatencyMode: true,
-        backBufferLength: 30,
+        maxBufferLength: 15,
+        maxMaxBufferLength: 30,
+        maxBufferSize: 20 * 1000 * 1000,
+        backBufferLength: 10,
+        fragLoadingMaxRetry: 4,
+        manifestLoadingMaxRetry: 3,
       });
       hls.loadSource(url);
       hls.attachMedia(video);
@@ -40,26 +48,60 @@ export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
         video.play().catch(() => {});
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) {
+        if (!data.fatal) return;
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recoveredMedia && hls) {
+          recoveredMedia = true;
+          hls.recoverMediaError();
+          return;
+        }
+        // Fallback to native <video> for raw MPEG-TS or direct MP4/MKV streams
+        if (hls) {
+          hls.destroy();
+          hls = null;
+        }
+        video.src = url;
+        video.play().catch(() => {
           setErrorUrl(url);
           if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             setErrorMsg(
-              "Stream unavailable or blocked by browser CORS/HTTP policy. Use HTTPS streams or the Smart KS desktop app."
+              "Stream unavailable or blocked by browser HTTP/CORS rules. Use the Smart KS Android/Desktop app for HTTP & MPEG-TS streams."
             );
           } else {
-            setErrorMsg("Unable to play this stream format.");
+            setErrorMsg("Unable to decode this stream in browser. Try the native Smart KS app.");
           }
-        }
+        });
       });
-    } else if (video.canPlayType("application/vnd.apple.mpegurl") || !isHls) {
+    } else {
       video.src = url;
       video.play().catch(() => {});
     }
 
     return () => {
       if (hls) hls.destroy();
+      video.removeAttribute("src");
+      video.load();
     };
   }, [url]);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (document.activeElement?.tagName === "INPUT") return;
+      const key = e.key.toLowerCase();
+      if (key === "f") {
+        if (!containerRef.current) return;
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else {
+          containerRef.current.requestFullscreen().catch(() => {});
+        }
+      } else if (key === "m" && videoRef.current) {
+        videoRef.current.muted = !videoRef.current.muted;
+        setMuted(videoRef.current.muted);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   function toggleFullscreen() {
     if (!containerRef.current) return;
@@ -88,7 +130,9 @@ export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
         className="h-full w-full object-contain"
         onError={() => {
           setErrorUrl(url);
-          setErrorMsg("Stream offline or unsupported codec in this browser.");
+          setErrorMsg(
+            "Stream offline, CORS-restricted, or requires native Android/Desktop app (MPEG-TS / HTTP)."
+          );
         }}
       />
 
@@ -108,7 +152,7 @@ export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
             type="button"
             onClick={toggleMute}
             className="rounded-lg bg-black/60 p-2 text-zinc-300 hover:bg-white/10 hover:text-white border border-white/10 transition"
-            title="Mute"
+            title="Mute (M)"
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
@@ -124,7 +168,7 @@ export function VideoPlayer({ url, title, group }: VideoPlayerProps) {
       </div>
 
       {activeError && (
-        <div className="absolute inset-x-4 bottom-16 mx-auto max-w-md rounded-xl border border-white/15 bg-[#0A0A0D]/95 px-4 py-3 text-[12px] text-zinc-300 flex items-start gap-2.5 backdrop-blur-md">
+        <div className="absolute inset-x-4 bottom-16 mx-auto max-w-md rounded-xl border border-white/15 bg-[#0A0A0D] px-4 py-3 text-[12px] text-zinc-300 flex items-start gap-2.5">
           <AlertCircle className="h-4 w-4 text-zinc-400 shrink-0 mt-0.5" />
           <span>{activeError}</span>
         </div>

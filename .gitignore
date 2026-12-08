@@ -40,6 +40,10 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# desktop builds
+# desktop & android builds
 platforms/desktop/node_modules/
 platforms/desktop/dist/
+platforms/android-tv/.gradle/
+platforms/android-tv/app/build/
+platforms/android-tv/build/
+*.jks

@@ -170,7 +170,7 @@ function MyListForm() {
         <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.08] bg-[#050507] p-1">
           {(
             [
-              { id: "m3u_url", label: "M3U URL" },
+              { id: "m3u_url", label: "M3U / M3U Plus" },
               { id: "m3u_text", label: "Upload File" },
               { id: "xtream", label: "Xtream Codes" },
             ] as const
@@ -195,7 +195,7 @@ function MyListForm() {
       {sourceType === "m3u_url" && (
         <div>
           <div className="flex items-center justify-between mb-2">
-            <label className="text-[12px] font-medium text-zinc-300">Playlist URL</label>
+            <label className="text-[12px] font-medium text-zinc-300">M3U / M3U Plus URL</label>
             <button
               type="button"
               onClick={() =>
