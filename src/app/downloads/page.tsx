@@ -71,8 +71,8 @@ export default function DownloadsPage() {
     return assets.find((a) => matcher(a.name.toLowerCase()));
   }
 
-  const macArmAsset = findAsset((n) => n.endsWith(".dmg") && (n.includes("arm64") || n.includes("apple")));
-  const macIntelAsset = findAsset((n) => n.endsWith(".dmg") && (n.includes("x64") || !n.includes("arm64")));
+  const macArmAsset = findAsset((n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && (n.includes("arm64") || n.includes("apple")));
+  const macIntelAsset = findAsset((n) => (n.endsWith(".dmg") || (n.includes("macos") && n.endsWith(".zip"))) && n.includes("x64"));
   const winSetupAsset = findAsset((n) => n.endsWith(".exe"));
   const samsungAsset = findAsset((n) => n.includes("samsung") && n.endsWith(".zip"));
   const lgAsset = findAsset((n) => n.includes("lg") && n.endsWith(".zip"));
@@ -164,7 +164,7 @@ export default function DownloadsPage() {
                   className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200"
                 >
                   <Download className="h-4 w-4" />
-                  Apple Silicon (.dmg)
+                  Apple Silicon (Mac App)
                   {macArmAsset ? (
                     <span className="text-[11px] text-zinc-600">{formatBytes(macArmAsset.size)}</span>
                   ) : null}
@@ -174,7 +174,7 @@ export default function DownloadsPage() {
                     href={macIntelAsset.browser_download_url}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-2.5 text-[13px] font-medium text-zinc-200 transition hover:bg-white/[0.07]"
                   >
-                    Intel (.dmg)
+                    Intel Mac
                   </a>
                 )}
               </div>
