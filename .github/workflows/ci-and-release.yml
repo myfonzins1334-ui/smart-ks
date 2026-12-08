@@ -96,7 +96,7 @@ jobs:
           files: platforms/desktop/dist/*.exe
 
   build-macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     needs: build-web
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     steps:
