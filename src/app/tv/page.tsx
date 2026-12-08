@@ -4,17 +4,16 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { QRCodeSVG } from "qrcode.react";
 import { VideoPlayer } from "@/components/VideoPlayer";
+import { Logo } from "@/components/Logo";
 import { Channel, ContentKind, PlaylistConfig } from "@/lib/types";
 import {
-  Tv,
-  Film,
-  Clapperboard,
   Star,
   Search,
   RefreshCw,
   ArrowLeft,
-  Sparkles,
-  Radio,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Play,
 } from "lucide-react";
 
 const FAVORITES_KEY = "smartks_favorites";
@@ -33,7 +32,8 @@ export default function TVPlayerPage() {
   const [loadingChannels, setLoadingChannels] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showMacOverlay, setShowMacOverlay] = useState(false);
-  const [origin, setOrigin] = useState("https://smartks.app");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [origin, setOrigin] = useState("https://smart-ks-b7us.vercel.app");
 
   const loadPlaylist = useCallback(async (pl: PlaylistConfig) => {
     setLoadingChannels(true);
@@ -115,7 +115,6 @@ export default function TVPlayerPage() {
       .catch(() => {});
   }, [loadPlaylist]);
 
-  // Poll for playlist uploads while waiting on the MAC screen
   useEffect(() => {
     if (!macAddress || playlists.length > 0) return;
     const interval = setInterval(() => {
@@ -140,13 +139,17 @@ export default function TVPlayerPage() {
     });
   }, [channels, activeKind, selectedGroup, searchQuery, favorites]);
 
-  // TV Remote / Keyboard D-Pad + "0" to reload playlist just like Smart IPTV
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (document.activeElement?.tagName === "INPUT") return;
       if (e.key === "0" && macAddress) {
         e.preventDefault();
         void refreshFromServer(macAddress);
+        return;
+      }
+      if (e.key.toLowerCase() === "s" && channels.length > 0) {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
         return;
       }
       if (!filteredChannels.length) return;
@@ -167,7 +170,7 @@ export default function TVPlayerPage() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filteredChannels, selectedChannel, macAddress, refreshFromServer]);
+  }, [filteredChannels, selectedChannel, macAddress, channels.length, refreshFromServer]);
 
   function toggleFavorite(url: string) {
     const next = favorites.includes(url)
@@ -193,94 +196,82 @@ export default function TVPlayerPage() {
 
   const myListUrl = `${origin}/mylist?mac=${encodeURIComponent(macAddress)}`;
 
-  // MAC Address Screen (just like Smart IPTV)
+  // Minimalist MAC Pairing Screen
   if (channels.length === 0 || showMacOverlay) {
     return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col">
-        <header className="flex items-center justify-between border-b border-zinc-800 px-6 py-4">
+      <div className="min-h-screen bg-[#050507] text-zinc-100 flex flex-col">
+        <header className="flex h-16 items-center justify-between border-b border-white/[0.07] px-6">
           <div className="flex items-center gap-3">
             <Link
               href="/"
-              className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-400 hover:text-white"
+              className="rounded-lg border border-white/[0.08] bg-white/[0.03] p-1.5 text-zinc-400 hover:text-white transition"
+              title="Home"
             >
               <ArrowLeft className="h-4 w-4" />
             </Link>
-            <span className="text-lg font-bold text-white">Smart KS</span>
-            <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-400 border border-emerald-500/20">
-              100% Free
-            </span>
+            <Logo size={26} />
           </div>
           {channels.length > 0 && (
             <button
               onClick={() => setShowMacOverlay(false)}
-              className="rounded-lg bg-zinc-800 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-700"
+              className="rounded-lg border border-white/[0.12] bg-white/[0.05] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-white/[0.1] transition"
             >
-              Back to Channels
+              Return to Player
             </button>
           )}
         </header>
 
-        <main className="mx-auto flex w-full max-w-4xl flex-1 items-center justify-center p-6">
-          <div className="grid w-full gap-8 rounded-3xl border border-zinc-800 bg-zinc-900/70 p-8 md:grid-cols-2 items-center shadow-2xl">
-            <div className="flex flex-col items-center justify-center rounded-2xl bg-white p-6">
+        <main className="mx-auto flex w-full max-w-3xl flex-1 items-center justify-center p-6">
+          <div className="grid w-full gap-8 rounded-2xl border border-white/[0.09] bg-[#0A0A0D] p-7 sm:p-10 md:grid-cols-[210px_1fr] items-center">
+            <div className="mx-auto flex flex-col items-center rounded-xl bg-white p-4">
               {macAddress ? (
-                <QRCodeSVG value={myListUrl} size={200} level="M" />
+                <QRCodeSVG value={myListUrl} size={172} level="M" />
               ) : (
-                <div className="h-[200px] w-[200px] animate-pulse rounded-xl bg-zinc-200" />
+                <div className="h-[172px] w-[172px] animate-pulse rounded bg-zinc-200" />
               )}
-              <p className="mt-3 text-xs font-medium text-zinc-600">
-                Scan to open /mylist with your MAC
-              </p>
             </div>
 
             <div className="space-y-5">
               <div>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/15 px-3 py-1 text-xs font-semibold text-indigo-300 border border-indigo-500/20">
-                  <Radio className="h-3.5 w-3.5 animate-pulse" />
-                  Waiting for playlist...
-                </span>
-                <h1 className="mt-3 text-2xl font-extrabold text-white">
-                  Your TV MAC Address
+                <div className="inline-flex items-center gap-2 text-[11px] font-medium text-zinc-400">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Waiting for playlist · Press 0 to reload
+                </div>
+                <h1 className="mt-2 text-2xl font-semibold tracking-[-0.03em] text-white">
+                  Device MAC Address
                 </h1>
-                <p className="mt-1.5 text-sm text-zinc-400">
-                  Go to <code className="text-cyan-300">{origin}/mylist</code> on your phone or PC,
-                  enter this MAC Address, and send your M3U or Xtream playlist:
+                <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-400">
+                  Open <span className="font-mono text-zinc-200">{origin}/mylist</span> on your
+                  phone or browser, enter this MAC, and send your M3U or Xtream playlist.
                 </p>
               </div>
 
-              <div className="rounded-2xl border border-zinc-700 bg-zinc-950 p-5 text-center">
-                <div className="text-[11px] uppercase tracking-widest text-zinc-500">
-                  MAC Address
-                </div>
-                <div className="mt-1.5 font-mono text-2xl sm:text-3xl font-black tracking-wider text-cyan-300">
+              <div className="rounded-xl border border-white/[0.1] bg-[#050507] px-5 py-4 text-center">
+                <div className="font-mono text-2xl sm:text-[28px] font-semibold tracking-[0.08em] text-white">
                   {macAddress || "--:--:--:--:--:--"}
-                </div>
-                <div className="mt-2 text-[11px] text-zinc-500">
-                  Press <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 text-zinc-300">0</kbd> on
-                  remote anytime to reload
                 </div>
               </div>
 
               {loadError && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">
+                <div className="rounded-xl border border-rose-500/25 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] text-rose-300">
                   {loadError}
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-3">
+              <div className="flex flex-wrap gap-2.5 pt-1">
                 <button
                   onClick={loadPublicDemo}
                   disabled={loadingChannels}
-                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2.5 text-xs font-semibold text-white hover:bg-indigo-400 disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200 disabled:opacity-50"
                 >
-                  <Sparkles className="h-4 w-4" />
-                  {loadingChannels ? "Loading..." : "Try Public Albanian TV (Free)"}
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  {loadingChannels ? "Loading..." : "Try Free Public Channels"}
                 </button>
                 <Link
                   href={`/mylist?mac=${encodeURIComponent(macAddress)}`}
-                  className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+                  className="inline-flex items-center rounded-xl border border-white/[0.12] bg-white/[0.03] px-4 py-2.5 text-[13px] font-medium text-zinc-200 transition hover:bg-white/[0.07]"
                 >
-                  Open My List Here
+                  Open My List
                 </Link>
               </div>
             </div>
@@ -291,45 +282,48 @@ export default function TVPlayerPage() {
   }
 
   return (
-    <div className="flex h-screen flex-col bg-zinc-950 text-zinc-100 overflow-hidden">
-      {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-950 px-4 py-2.5">
-        <div className="flex items-center gap-3">
-          <Link
-            href="/"
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-1.5 text-zinc-400 hover:text-white"
-            title="Back to Home"
+    <div className="flex h-screen flex-col bg-[#050507] text-zinc-100 overflow-hidden">
+      {/* Minimal Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] bg-[#050507] px-4">
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={() => setSidebarOpen((v) => !v)}
+            className="rounded-lg border border-white/[0.08] bg-white/[0.03] p-1.5 text-zinc-400 hover:text-white transition"
+            title="Toggle Sidebar (S)"
           >
-            <ArrowLeft className="h-4 w-4" />
-          </Link>
-          <span className="font-bold text-white text-sm sm:text-base">Smart KS</span>
+            {sidebarOpen ? (
+              <PanelLeftClose className="h-4 w-4" />
+            ) : (
+              <PanelLeftOpen className="h-4 w-4" />
+            )}
+          </button>
 
-          <div className="hidden md:flex items-center gap-1 rounded-xl bg-zinc-900 p-1 border border-zinc-800">
+          <Link href="/" className="hidden sm:inline-flex">
+            <Logo size={24} />
+          </Link>
+
+          <div className="hidden md:flex items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-0.5 ml-2">
             {(
               [
-                { id: "all", label: "All", icon: Tv },
-                { id: "live", label: "Live TV", icon: Radio },
-                { id: "movie", label: "Movies", icon: Film },
-                { id: "series", label: "Series", icon: Clapperboard },
-                { id: "favorites", label: "Favorites", icon: Star },
+                { id: "all", label: "All" },
+                { id: "live", label: "Live" },
+                { id: "movie", label: "Movies" },
+                { id: "series", label: "Series" },
+                { id: "favorites", label: "Saved" },
               ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setActiveKind(tab.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                    activeKind === tab.id
-                      ? "bg-indigo-500 text-white"
-                      : "text-zinc-400 hover:text-white"
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {tab.label}
-                </button>
-              );
-            })}
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setActiveKind(tab.id)}
+                className={`rounded-md px-2.5 py-1 text-[12px] font-medium transition ${
+                  activeKind === tab.id
+                    ? "bg-white text-black"
+                    : "text-zinc-400 hover:text-white"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -340,113 +334,115 @@ export default function TVPlayerPage() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search channels..."
-              className="w-40 sm:w-56 rounded-lg border border-zinc-800 bg-zinc-900 pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-indigo-500 focus:outline-none"
+              placeholder="Search..."
+              className="w-36 sm:w-52 rounded-lg border border-white/[0.08] bg-[#0A0A0D] pl-8 pr-3 py-1.5 text-[12px] text-white placeholder:text-zinc-500 focus:border-white/25 focus:outline-none"
             />
           </div>
 
           <button
             onClick={() => macAddress && refreshFromServer(macAddress)}
-            className="rounded-lg border border-zinc-800 bg-zinc-900 p-2 text-zinc-300 hover:text-white"
-            title="Reload Playlist (Key: 0)"
+            className="rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1.5 text-zinc-400 hover:text-white transition"
+            title="Reload Playlist (0)"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingChannels ? "animate-spin" : ""}`} />
           </button>
 
           <button
             onClick={() => setShowMacOverlay(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-900 px-2.5 py-1.5 text-xs font-mono text-cyan-300 hover:bg-zinc-800"
-            title="Show TV MAC Address"
+            className="rounded-lg border border-white/[0.08] bg-[#0A0A0D] px-2.5 py-1.5 font-mono text-[11px] text-zinc-300 hover:border-white/20 hover:text-white transition"
+            title="Device MAC Address"
           >
             {macAddress}
           </button>
         </div>
       </header>
 
-      {/* Main 10-foot Layout */}
+      {/* Main Content */}
       <div className="flex flex-1 overflow-hidden">
-        {/* Category + Channel List */}
-        <aside className="flex w-72 sm:w-80 flex-col border-r border-zinc-800 bg-zinc-950">
-          <div className="border-b border-zinc-800 p-2.5">
-            <select
-              value={selectedGroup}
-              onChange={(e) => setSelectedGroup(e.target.value)}
-              className="w-full rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-xs font-medium text-white focus:border-indigo-500 focus:outline-none"
-            >
-              {groups.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
-          </div>
+        {sidebarOpen && (
+          <aside className="flex w-72 shrink-0 flex-col border-r border-white/[0.07] bg-[#070709]">
+            <div className="border-b border-white/[0.07] p-2.5">
+              <select
+                value={selectedGroup}
+                onChange={(e) => setSelectedGroup(e.target.value)}
+                className="w-full rounded-lg border border-white/[0.08] bg-[#0C0C10] px-3 py-1.5 text-[12px] font-medium text-zinc-200 focus:border-white/25 focus:outline-none"
+              >
+                {groups.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {filteredChannels.slice(0, 300).map((ch) => {
-              const isSelected = selectedChannel?.id === ch.id;
-              const isFav = favorites.includes(ch.url);
-              return (
-                <div
-                  key={ch.id}
-                  onClick={() => setSelectedChannel(ch)}
-                  className={`group flex cursor-pointer items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs transition ${
-                    isSelected
-                      ? "bg-indigo-500/20 border border-indigo-500/50 text-white"
-                      : "hover:bg-zinc-900 text-zinc-300 border border-transparent"
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {ch.logo ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={ch.logo}
-                        alt=""
-                        className="h-7 w-7 rounded-md bg-zinc-900 object-contain shrink-0"
-                        onError={(e) => {
-                          (e.target as HTMLImageElement).style.display = "none";
-                        }}
-                      />
-                    ) : (
-                      <div className="flex h-7 w-7 items-center justify-center rounded-md bg-zinc-900 text-[10px] font-bold text-zinc-500 shrink-0">
-                        TV
-                      </div>
-                    )}
-                    <div className="truncate">
-                      <div className="font-semibold truncate">{ch.name}</div>
-                      <div className="text-[10px] text-zinc-500 truncate">{ch.group}</div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleFavorite(ch.url);
-                    }}
-                    className={`p-1 rounded transition ${
-                      isFav ? "text-amber-400" : "text-zinc-600 opacity-0 group-hover:opacity-100"
+            <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
+              {filteredChannels.slice(0, 400).map((ch) => {
+                const isSelected = selectedChannel?.id === ch.id;
+                const isFav = favorites.includes(ch.url);
+                return (
+                  <div
+                    key={ch.id}
+                    onClick={() => setSelectedChannel(ch)}
+                    className={`group flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[12px] transition ${
+                      isSelected
+                        ? "bg-white/[0.1] text-white"
+                        : "text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200"
                     }`}
                   >
-                    <Star className="h-3.5 w-3.5 fill-current" />
-                  </button>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {ch.logo ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={ch.logo}
+                          alt=""
+                          className="h-6 w-6 rounded bg-black/50 object-contain shrink-0"
+                          onError={(e) => {
+                            (e.target as HTMLImageElement).style.display = "none";
+                          }}
+                        />
+                      ) : (
+                        <div className="flex h-6 w-6 items-center justify-center rounded bg-white/[0.05] text-[9px] font-mono text-zinc-500 shrink-0">
+                          TV
+                        </div>
+                      )}
+                      <div className="truncate">
+                        <div className="font-medium truncate">{ch.name}</div>
+                        <div className="text-[10px] text-zinc-500 truncate">{ch.group}</div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleFavorite(ch.url);
+                      }}
+                      className={`p-1 rounded transition ${
+                        isFav
+                          ? "text-white"
+                          : "text-zinc-600 opacity-0 group-hover:opacity-100 hover:text-zinc-300"
+                      }`}
+                    >
+                      <Star className={`h-3.5 w-3.5 ${isFav ? "fill-current" : ""}`} />
+                    </button>
+                  </div>
+                );
+              })}
+              {filteredChannels.length === 0 && (
+                <div className="p-6 text-center text-[12px] text-zinc-500">
+                  No matching channels.
                 </div>
-              );
-            })}
-            {filteredChannels.length === 0 && (
-              <div className="p-6 text-center text-xs text-zinc-500">
-                No channels match your filter.
-              </div>
-            )}
-          </div>
+              )}
+            </div>
 
-          <div className="border-t border-zinc-800 px-3 py-2 text-[10px] text-zinc-500 flex justify-between">
-            <span>{filteredChannels.length} channels</span>
-            <span>↑ / ↓ Nav • 0 Reload</span>
-          </div>
-        </aside>
+            <div className="border-t border-white/[0.07] px-3 py-2 text-[10px] font-mono text-zinc-500 flex justify-between">
+              <span>{filteredChannels.length} channels</span>
+              <span>↑/↓ · 0 reload · S hide</span>
+            </div>
+          </aside>
+        )}
 
-        {/* Video Stage */}
-        <main className="flex-1 p-3 sm:p-5 bg-zinc-900/30">
+        <main className="flex-1 p-3 sm:p-4 bg-[#050507]">
           {selectedChannel ? (
             <VideoPlayer
               url={selectedChannel.url}
@@ -454,8 +450,8 @@ export default function TVPlayerPage() {
               group={selectedChannel.group}
             />
           ) : (
-            <div className="flex h-full items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-950 text-sm text-zinc-500">
-              Select a channel to start watching
+            <div className="flex h-full items-center justify-center rounded-xl border border-white/[0.07] bg-[#08080B] text-[13px] text-zinc-500">
+              Select a channel
             </div>
           )}
         </main>

@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# desktop builds
+platforms/desktop/node_modules/
+platforms/desktop/dist/

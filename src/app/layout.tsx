@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -12,10 +12,21 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+export const viewport: Viewport = {
+  themeColor: "#050507",
+  colorScheme: "dark",
+};
+
 export const metadata: Metadata = {
-  title: "Smart KS — Free Multi-Platform Smart TV IPTV Player",
+  title: "Smart KS — Minimal Media Player",
   description:
-    "100% Free IPTV Media Player for Android TV, Android Box, Samsung Tizen, LG webOS, Fire TV, and Web Browsers. Fast QR pairing, M3U & Xtream Codes support.",
+    "A minimal, free IPTV media player for Smart TVs, macOS, Windows, Android Box, and web browsers. Paired by MAC address.",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "Smart KS",
+  },
 };
 
 export default function RootLayout({
@@ -28,7 +39,7 @@ export default function RootLayout({
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased dark`}
     >
-      <body className="min-h-full flex flex-col bg-zinc-950 text-zinc-100 selection:bg-indigo-500/30">
+      <body className="min-h-full flex flex-col bg-[#050507] text-zinc-100 selection:bg-white/15 selection:text-white">
         {children}
       </body>
     </html>

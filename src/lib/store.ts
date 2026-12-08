@@ -35,8 +35,6 @@ function getDataFilePath(): string {
   }
 }
 
-let loadedFromDisk = false;
-
 export function normalizeMac(input: string): string {
   const hex = input.toLowerCase().replace(/[^a-f0-9]/g, "");
   if (hex.length === 12) {
@@ -53,7 +51,6 @@ function generateMacAddress(): string {
   const b1 = crypto.randomInt(0, 256).toString(16).padStart(2, "0");
   const b2 = crypto.randomInt(0, 256).toString(16).padStart(2, "0");
   const b3 = crypto.randomInt(0, 256).toString(16).padStart(2, "0");
-  // Prefix 54:4b:53 ("TKS" / Smart KS)
   return `54:4b:53:${b1}:${b2}:${b3}`;
 }
 
@@ -66,24 +63,27 @@ function generatePairingCode(): string {
   return code;
 }
 
+let lastLoadedMtime = 0;
+
 function ensureLoaded(): void {
-  if (loadedFromDisk) return;
-  loadedFromDisk = true;
   try {
     const filePath = getDataFilePath();
-    if (fs.existsSync(filePath)) {
-      const raw = fs.readFileSync(filePath, "utf-8");
-      const parsed = JSON.parse(raw) as DeviceRecord[];
-      for (const rec of parsed) {
-        if (!rec.macAddress) {
-          rec.macAddress = isMacLike(rec.deviceId)
-            ? normalizeMac(rec.deviceId)
-            : generateMacAddress();
-        }
-        devices.set(rec.deviceId, rec);
-        codeIndex.set(rec.pairingCode.toUpperCase(), rec.deviceId);
-        macIndex.set(normalizeMac(rec.macAddress), rec.deviceId);
+    if (!fs.existsSync(filePath)) return;
+    const stat = fs.statSync(filePath);
+    if (stat.mtimeMs <= lastLoadedMtime) return;
+    lastLoadedMtime = stat.mtimeMs;
+
+    const raw = fs.readFileSync(filePath, "utf-8");
+    const parsed = JSON.parse(raw) as DeviceRecord[];
+    for (const rec of parsed) {
+      if (!rec.macAddress) {
+        rec.macAddress = isMacLike(rec.deviceId)
+          ? normalizeMac(rec.deviceId)
+          : generateMacAddress();
       }
+      devices.set(rec.deviceId, rec);
+      codeIndex.set(rec.pairingCode.toUpperCase(), rec.deviceId);
+      macIndex.set(normalizeMac(rec.macAddress), rec.deviceId);
     }
   } catch {
     // Ignore read errors on cold start
@@ -94,6 +94,7 @@ function persistToDisk(): void {
   try {
     const filePath = getDataFilePath();
     fs.writeFileSync(filePath, JSON.stringify(Array.from(devices.values()), null, 2));
+    lastLoadedMtime = fs.statSync(filePath).mtimeMs;
   } catch {
     // Serverless read-only fallback
   }
