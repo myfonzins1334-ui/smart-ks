@@ -1,0 +1,15 @@
+{
+  "redirects": [
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "smart-ks-b7us.vercel.app"
+        }
+      ],
+      "destination": "https://smart-ks.vercel.app/$1",
+      "permanent": false
+    }
+  ]
+}
