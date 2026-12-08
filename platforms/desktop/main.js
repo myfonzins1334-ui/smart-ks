@@ -660,31 +660,40 @@ async function fetchTextDirectWithRetry(targetUrl) {
   }
 }
 
-async function fetchM3uFromHomeIp(rawUrl) {
+function getUpgradedM3uUrl(rawUrl) {
   try {
     const parsed = new URL(rawUrl);
-    if (
-      parsed.pathname.toLowerCase().includes("get.php") &&
-      (parsed.searchParams.get("type") || "").toLowerCase() === "m3u"
-    ) {
+    if (!parsed.pathname.toLowerCase().includes("get.php")) return null;
+    const typeParam = (parsed.searchParams.get("type") || "").toLowerCase();
+    let changed = false;
+    if (!typeParam || typeParam === "m3u") {
       parsed.searchParams.set("type", "m3u_plus");
-      try {
-        const upgraded = await fetchTextDirectWithRetry(parsed.toString());
-        if (upgraded.includes("#EXTM3U") || upgraded.includes("#EXTINF")) {
-          return upgraded;
-        }
-      } catch (upErr) {
-        const msg = upErr instanceof Error ? upErr.message : String(upErr || "");
-        if (/\bHTTP\s+(401|403|404|458|459)\b/.test(msg)) {
-          throw upErr;
-        }
-        // Fall back to exact URL
-      }
+      changed = true;
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err || "");
-    if (/\bHTTP\s+(401|403|404|458|459)\b/.test(msg)) {
-      throw err;
+    if (!parsed.searchParams.get("output")) {
+      parsed.searchParams.set("output", "ts");
+      changed = true;
+    }
+    return changed ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchM3uFromHomeIp(rawUrl) {
+  const upgradedUrl = getUpgradedM3uUrl(rawUrl);
+  if (upgradedUrl) {
+    try {
+      const upgraded = await fetchTextDirectWithRetry(upgradedUrl);
+      if (upgraded.includes("#EXTM3U") || upgraded.includes("#EXTINF")) {
+        return upgraded;
+      }
+    } catch (upErr) {
+      const msg = upErr instanceof Error ? upErr.message : String(upErr || "");
+      if (/\bHTTP\s+(401|403|404|405|458|459|511|512)\b/.test(msg)) {
+        throw upErr;
+      }
+      // Fall back to exact URL
     }
   }
   return fetchTextDirectWithRetry(rawUrl);

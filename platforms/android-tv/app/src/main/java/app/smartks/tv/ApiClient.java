@@ -14,6 +14,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.zip.GZIPInputStream;
 
 /**
@@ -67,8 +68,8 @@ public final class ApiClient {
         String apkUrl = downloads != null ? downloads.optString("android", "") : "";
         String notes = res.optString("notes", "Ultra-low latency streaming & performance improvements.");
         return new VersionInfo(
-                res.optString("version", "2.0.5"),
-                res.optInt("versionCode", 20005),
+                res.optString("version", "2.0.6"),
+                res.optInt("versionCode", 20006),
                 apkUrl,
                 notes
         );
@@ -81,7 +82,7 @@ public final class ApiClient {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(25000);
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.5");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.6");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -202,16 +203,27 @@ public final class ApiClient {
     }
 
     private static String upgradeM3uToPlus(String rawUrl) {
-        String lower = rawUrl.toLowerCase();
+        String lower = rawUrl.toLowerCase(Locale.US);
         if (!lower.contains("get.php")) return null;
-        if (lower.contains("type=m3u_plus")) return null;
-        if (lower.contains("type=m3u&")) {
-            return rawUrl.replaceFirst("(?i)type=m3u&", "type=m3u_plus&");
+        String upgraded = rawUrl;
+        boolean changed = false;
+        if (!lower.contains("type=m3u_plus")) {
+            if (lower.contains("type=m3u&")) {
+                upgraded = upgraded.replaceFirst("(?i)type=m3u&", "type=m3u_plus&");
+                changed = true;
+            } else if (lower.endsWith("type=m3u")) {
+                upgraded = upgraded.substring(0, upgraded.length() - 8) + "type=m3u_plus";
+                changed = true;
+            } else if (!lower.contains("type=")) {
+                upgraded += (upgraded.contains("?") ? "&" : "?") + "type=m3u_plus";
+                changed = true;
+            }
         }
-        if (lower.endsWith("type=m3u")) {
-            return rawUrl.substring(0, rawUrl.length() - 8) + "type=m3u_plus";
+        if (!upgraded.toLowerCase(Locale.US).contains("output=")) {
+            upgraded += (upgraded.contains("?") ? "&" : "?") + "output=ts";
+            changed = true;
         }
-        return null;
+        return changed ? upgraded : null;
     }
 
     private static PlaylistResult fetchDirectWithRetry(String urlStr) throws Exception {
@@ -235,6 +247,9 @@ public final class ApiClient {
         String msg = err.getMessage() != null ? err.getMessage() : "";
         if (msg.contains("Direct M3U HTTP 458") || msg.contains("Direct M3U HTTP 459")) {
             throw new Exception("Provider blocked connection (" + msg + "). Single-connection lines require closing streams on other apps/IPs.");
+        }
+        if (msg.contains("Direct M3U HTTP 511") || msg.contains("Direct M3U HTTP 512")) {
+            throw new Exception("Provider CDN shield rejected playlist (" + msg + "). Check credentials/URL parameters or active connections.");
         }
         if (msg.contains("Direct M3U HTTP 401") || msg.contains("Direct M3U HTTP 403") || msg.contains("Direct M3U HTTP 404")) {
             throw new Exception("Provider rejected playlist (" + msg + "). Check credentials or expiration.");
@@ -323,7 +338,7 @@ public final class ApiClient {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.5");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.6");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

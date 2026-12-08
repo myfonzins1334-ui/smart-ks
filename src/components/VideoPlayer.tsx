@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
-import { deriveXtreamHlsFallback } from "@/lib/m3u";
+import { deriveXtreamHlsFallback, normalizeXtreamLiveUrl } from "@/lib/m3u";
 import { AlertCircle, Maximize2, SkipForward, Volume2, VolumeX } from "lucide-react";
 
 export type QualityMode = "efficient" | "saver" | "max";
@@ -24,9 +24,10 @@ interface VideoPlayerProps {
 }
 
 function rewriteXtreamFormat(rawUrl: string, format: StreamFormatMode): string {
-  if (format === "auto" || !rawUrl) return rawUrl;
+  const safeRaw = normalizeXtreamLiveUrl(rawUrl);
+  if (format === "auto" || !safeRaw) return safeRaw;
   try {
-    const u = new URL(rawUrl);
+    const u = new URL(safeRaw);
     const mLive = u.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)(?:\.(ts|m3u8))?$/i);
     if (mLive) {
       return format === "hls"
@@ -42,7 +43,7 @@ function rewriteXtreamFormat(rawUrl: string, format: StreamFormatMode): string {
   } catch {
     // ignore
   }
-  return rawUrl;
+  return safeRaw;
 }
 
 interface MpegtsPlayerLike {
@@ -320,25 +321,26 @@ export function VideoPlayer({
   const [muted, setMuted] = useState(false);
 
   const candidates = useMemo(() => {
-    const derivedHls = deriveXtreamHlsFallback(url);
+    const normalizedUrl = normalizeXtreamLiveUrl(url);
+    const derivedHls = deriveXtreamHlsFallback(normalizedUrl);
     const rawBackups = backupUrls ?? [];
     const backups =
       derivedHls && !rawBackups.includes(derivedHls) ? [...rawBackups, derivedHls] : rawBackups;
     const isDesktopApp =
       typeof window !== "undefined" && Boolean(window.smartKsDesktop?.proxyBaseUrl);
-    if (streamFormat === "auto" && looksLikeRawMpegTs(url)) {
+    if (streamFormat === "auto" && looksLikeRawMpegTs(normalizedUrl)) {
       if (isDesktopApp) {
         // Desktop Home-IP: raw .ts starts in <1s with a 13s burst buffer and zero segment-edge stalls
-        return Array.from(new Set([url, ...backups].filter(Boolean)));
+        return Array.from(new Set([normalizedUrl, ...backups].filter(Boolean)));
       }
       // HTTPS Web Browser: prefer segment-aligned HLS (.m3u8) first to avoid cloud proxy 300s TS cuts
       const hlsMirror = backups.find((u) => u.toLowerCase().includes(".m3u8"));
       if (hlsMirror) {
-        return Array.from(new Set([hlsMirror, url, ...backups].filter(Boolean)));
+        return Array.from(new Set([hlsMirror, normalizedUrl, ...backups].filter(Boolean)));
       }
     }
-    const primary = rewriteXtreamFormat(url, streamFormat);
-    const list = [primary, url, ...backups].filter(Boolean);
+    const primary = rewriteXtreamFormat(normalizedUrl, streamFormat);
+    const list = [primary, normalizedUrl, ...backups].filter(Boolean);
     return Array.from(new Set(list));
   }, [url, backupUrls, streamFormat]);
 
@@ -406,6 +408,7 @@ export function VideoPlayer({
     };
 
     const cleanupPlayers = () => {
+      video.onerror = null;
       if (fpsTimer) {
         clearTimeout(fpsTimer);
         fpsTimer = null;
@@ -487,10 +490,10 @@ export function VideoPlayer({
             msg?: string;
           };
           const code = typeof infoObj.code === "number" ? infoObj.code : 0;
-          if (code === 458 || code === 459 || code === 401 || code === 403 || code === 404) {
+          if (code >= 400) {
             lastHttpErrorCode = code;
-          } else if (typeof errDetail === "string" && /458|459|403|401/.test(errDetail)) {
-            const m = errDetail.match(/\b(458|459|403|401)\b/);
+          } else if (typeof errDetail === "string") {
+            const m = errDetail.match(/\b(401|403|404|405|458|459|511|512|551)\b/);
             if (m) lastHttpErrorCode = Number(m[1]);
           } else if (typeof errType === "string" && /NetworkError/i.test(errType)) {
             lastHttpErrorCode = lastHttpErrorCode || 0;
@@ -538,11 +541,21 @@ export function VideoPlayer({
         const isHttpTarget = url.toLowerCase().startsWith("http://");
         const isWebBrowser = typeof window !== "undefined" && !window.smartKsDesktop;
         let errorMsg: string;
-        if (lastHttpErrorCode === 458 || lastHttpErrorCode === 459) {
+        if (lastHttpErrorCode === 511 || lastHttpErrorCode === 512) {
+          errorMsg = isWebBrowser && isHttpTarget
+            ? `Provider blocked stream (HTTP ${lastHttpErrorCode}: CDN proxy shield, invalid/expired credentials, or cloud IP block). Open Smart KS Desktop / Android app from your Home IP and verify credentials.`
+            : `Provider rejected stream (HTTP ${lastHttpErrorCode}: invalid/expired credentials, unsupported stream URL format, or panel IP/connection lock). Verify credentials or close other active devices.`;
+        } else if (lastHttpErrorCode === 458 || lastHttpErrorCode === 459) {
           errorMsg = isWebBrowser && isHttpTarget
             ? `Provider rejected stream (HTTP ${lastHttpErrorCode}: cloud IP / max active connections or ISP lock). Close other devices or open Smart KS Desktop / Android app.`
             : `Provider rejected stream (HTTP ${lastHttpErrorCode}: max connections active or ISP/IP lock). Close other devices and retry.`;
-        } else if (lastHttpErrorCode === 401 || lastHttpErrorCode === 403 || lastHttpErrorCode === 404) {
+        } else if (
+          lastHttpErrorCode === 401 ||
+          lastHttpErrorCode === 403 ||
+          lastHttpErrorCode === 404 ||
+          lastHttpErrorCode === 405 ||
+          lastHttpErrorCode === 551
+        ) {
           errorMsg = `Stream unavailable (HTTP ${lastHttpErrorCode}).`;
         } else {
           errorMsg =
@@ -576,11 +589,11 @@ export function VideoPlayer({
         }));
       }
 
-      // If provider returned an explicit auth/limit code (401/403/404/458/459), skip redundant slow retries and fail over fast!
+      // If provider returned an explicit auth/limit/shield code, skip redundant slow retries and fail over fast!
       const handleStreamDrop = () => {
         if (cancelled) return;
-        const isHardReject = [401, 403, 404, 458, 459].includes(lastHttpErrorCode);
-        if ([401, 403, 458, 459].includes(lastHttpErrorCode)) {
+        const isHardReject = [401, 403, 404, 405, 458, 459, 511, 512, 551].includes(lastHttpErrorCode);
+        if ([401, 403, 458, 459, 511].includes(lastHttpErrorCode)) {
           lockedHosts.add(getHostKey(rawTarget));
         }
         const maxRetries = isHardReject ? 0 : 2;
@@ -607,7 +620,17 @@ export function VideoPlayer({
         const lower = rawTarget.toLowerCase().split("?")[0];
         const isDirectFile = /\.(mp4|mkv|webm|mov|m4v)$/.test(lower);
 
+        const captureHlsHttpCode = (data: unknown) => {
+          const respCode = (data as { response?: { code?: number } }).response?.code;
+          if (typeof respCode === "number" && respCode >= 400) {
+            lastHttpErrorCode = respCode;
+          }
+        };
+
         if (isDirectFile) {
+          video.onerror = () => {
+            if (!cancelled) handleStreamDrop();
+          };
           video.src = streamUrl;
           video.play().catch(() => {});
           return;
@@ -629,6 +652,7 @@ export function VideoPlayer({
               scheduleFpsProbe();
             });
             fallbackHls.on(Hls.Events.ERROR, (_e, d) => {
+              captureHlsHttpCode(d);
               if (d.fatal && !cancelled) handleStreamDrop();
             });
           });
@@ -678,10 +702,7 @@ export function VideoPlayer({
           });
 
           instance.on(Hls.Events.ERROR, (_event, data) => {
-            const respCode = (data as { response?: { code?: number } }).response?.code;
-            if (typeof respCode === "number" && respCode >= 400) {
-              lastHttpErrorCode = respCode;
-            }
+            captureHlsHttpCode(data);
             if (!data.fatal || cancelled) return;
 
             if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {

@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "2.0.5";
+const FALLBACK_VERSION = "2.0.6";
 const DEFAULT_NOTES =
-  "MacBook & Desktop 60fps / 4K VideoToolbox hardware decode, zero-copy rendering, App Nap disabled & max-resolution priority.";
+  "HTTP 511/512 CDN proxy shield handling, automatic /live Xtream URL normalization & faster stream failover across Web, Desktop & Android.";
 
 interface GitHubAsset {
   name: string;

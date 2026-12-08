@@ -7,6 +7,40 @@ function isSeparatorTitle(name: string): boolean {
   return /^[\s=\-*#•·_+~<>|]{3,}.*[\s=\-*#•·_+~<>|]{3,}$/.test(t);
 }
 
+export function normalizeXtreamLiveUrl(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    // Pattern: http://host:port/live/user/pass/12345 (missing .ts/.m3u8 triggers HTTP 512 on CDN PROXY SERVICE)
+    const m = u.pathname.match(/^\/live\/([^/]+)\/([^/]+)\/(\d+)$/i);
+    if (m) {
+      return `${u.origin}/live/${m[1]}/${m[2]}/${m[3]}.ts`;
+    }
+  } catch {
+    // ignore
+  }
+  return rawUrl;
+}
+
+export function upgradeM3uPlaylistUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.pathname.toLowerCase().includes("get.php")) return null;
+    const typeParam = parsed.searchParams.get("type")?.toLowerCase();
+    let changed = false;
+    if (!typeParam || typeParam === "m3u") {
+      parsed.searchParams.set("type", "m3u_plus");
+      changed = true;
+    }
+    if (!parsed.searchParams.get("output")) {
+      parsed.searchParams.set("output", "ts");
+      changed = true;
+    }
+    return changed ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function deriveXtreamHlsFallback(rawUrl: string): string | null {
   try {
     const u = new URL(rawUrl);
@@ -203,6 +237,7 @@ export function parseM3UText(
 
     if (/^(https?|rtmps?|rtsp|mms):\/\//i.test(line)) {
       const parsedUrl = splitPipeHeaders(line);
+      parsedUrl.url = normalizeXtreamLiveUrl(parsedUrl.url);
       const meta = currentMeta ?? {
         name: `Channel ${channels.length + 1}`,
         group: "General",

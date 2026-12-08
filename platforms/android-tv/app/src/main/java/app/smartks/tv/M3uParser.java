@@ -119,6 +119,7 @@ public final class M3uParser {
                 }
             }
 
+            streamUrl = normalizeXtreamLiveUrl(streamUrl);
             String displayName = (curName != null && !curName.isEmpty())
                     ? curName : ("Channel " + (channels.size() + 1));
             String groupName = (curGroup != null && !curGroup.isEmpty()) ? curGroup : "General";
@@ -163,8 +164,24 @@ public final class M3uParser {
         return new ApiClient.PlaylistResult(channels, finalGroups);
     }
 
-    public static String deriveXtreamUrlForFormat(String streamUrl, int streamFormatMode) {
-        // 0 = Auto (keep original), 1 = Force HLS (.m3u8), 2 = Force MPEG-TS (.ts)
+    public static String normalizeXtreamLiveUrl(String streamUrl) {
+        if (streamUrl == null) return null;
+        try {
+            URL u = new URL(streamUrl);
+            String path = u.getPath();
+            Matcher mLive = XTREAM_LIVE_PATTERN.matcher(path);
+            if (mLive.matches() && (mLive.group(4) == null || mLive.group(4).isEmpty())) {
+                String origin = u.getProtocol() + "://" + u.getAuthority();
+                return origin + "/live/" + mLive.group(1) + "/" + mLive.group(2) + "/" + mLive.group(3) + ".ts";
+            }
+        } catch (Exception ignored) {
+        }
+        return streamUrl;
+    }
+
+    public static String deriveXtreamUrlForFormat(String rawStreamUrl, int streamFormatMode) {
+        String streamUrl = normalizeXtreamLiveUrl(rawStreamUrl);
+        // 0 = Auto (keep original/normalized), 1 = Force HLS (.m3u8), 2 = Force MPEG-TS (.ts)
         if (streamFormatMode == 0 || streamUrl == null) return streamUrl;
         try {
             URL u = new URL(streamUrl);

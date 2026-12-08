@@ -65,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20005;
-    private static final String CURRENT_VERSION_NAME = "2.0.5";
+    private static final int CURRENT_VERSION_CODE = 20006;
+    private static final String CURRENT_VERSION_NAME = "2.0.6";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -651,7 +651,9 @@ public final class MainActivity extends AppCompatActivity {
                     }
                     cause = cause.getCause();
                 }
-                boolean isHardHttpReject = (httpCode == 401 || httpCode == 403 || httpCode == 404 || httpCode == 458 || httpCode == 459);
+                boolean isHardHttpReject = (httpCode == 401 || httpCode == 403 || httpCode == 404
+                        || httpCode == 405 || httpCode == 458 || httpCode == 459
+                        || httpCode == 511 || httpCode == 512 || httpCode == 551);
 
                 if (currentChannelIdx >= 0 && currentChannelIdx < filteredChannels.size()) {
                     Channel ch = filteredChannels.get(currentChannelIdx);
@@ -686,7 +688,9 @@ public final class MainActivity extends AppCompatActivity {
                         return;
                     }
                 }
-                if (httpCode == 458 || httpCode == 459) {
+                if (httpCode == 511 || httpCode == 512) {
+                    tvPlayerStatus.setText("HTTP " + httpCode + " (Invalid/expired credentials, URL format, or IP/connection lock)");
+                } else if (httpCode == 458 || httpCode == 459) {
                     tvPlayerStatus.setText("HTTP " + httpCode + " (Connection/IP limit on line)");
                 } else if (httpCode > 0) {
                     tvPlayerStatus.setText("Stream HTTP " + httpCode + " (" + error.getErrorCodeName() + ")");

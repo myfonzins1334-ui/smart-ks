@@ -39,7 +39,7 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.5";
+const WEB_VERSION = "2.0.6";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {
@@ -161,10 +161,10 @@ export default function TVPlayerPage() {
             }
           } catch (directErr) {
             const errMsg = directErr instanceof Error ? directErr.message : String(directErr || "");
-            if (/\bHTTP\s+(401|403|404|458|459)\b/i.test(errMsg)) {
+            if (/\bHTTP\s+(401|403|404|405|458|459|511|512)\b/i.test(errMsg)) {
               setLoadError(
-                errMsg.includes("458") || errMsg.includes("459")
-                  ? `Provider blocked/rejected connection (${errMsg}). Single-connection lines require closing the stream on other apps or IPs first.`
+                /\b(458|459|511|512)\b/.test(errMsg)
+                  ? `Provider blocked/rejected connection (${errMsg}). Check credentials/M3U URL parameters or close active streams on other apps/IPs.`
                   : `Provider rejected playlist (${errMsg}). Check credentials or expiration.`
               );
               return false;

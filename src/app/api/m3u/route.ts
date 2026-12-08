@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { buildXtreamM3UUrl, parseM3UText } from "@/lib/m3u";
+import { buildXtreamM3UUrl, parseM3UText, upgradeM3uPlaylistUrl } from "@/lib/m3u";
 import { PlaylistSourceType } from "@/lib/types";
 
 export const maxDuration = 60;
@@ -60,22 +60,12 @@ async function fetchPlaylistWithFallback(targetUrl: string): Promise<string> {
     }
   }
 
-  throw new Error(`Upstream playlist returned HTTP ${lastStatus || 502}.`);
-}
-
-function getUpgradedM3UPlusUrl(rawUrl: string): string | null {
-  try {
-    const parsed = new URL(rawUrl);
-    if (!parsed.pathname.toLowerCase().includes("get.php")) return null;
-    const typeParam = parsed.searchParams.get("type")?.toLowerCase();
-    if (typeParam === "m3u") {
-      parsed.searchParams.set("type", "m3u_plus");
-      return parsed.toString();
-    }
-  } catch {
-    // ignore malformed URL
+  if (lastStatus === 511 || lastStatus === 512) {
+    throw new Error(
+      `Upstream playlist returned HTTP ${lastStatus} (provider CDN proxy shield rejected cloud IP or credentials/params — try Smart KS Desktop or Android app).`
+    );
   }
-  return null;
+  throw new Error(`Upstream playlist returned HTTP ${lastStatus || 502}.`);
 }
 
 export async function POST(req: NextRequest) {
@@ -96,7 +86,7 @@ export async function POST(req: NextRequest) {
       }
 
       const upgradedUrl =
-        body.sourceType === "m3u_url" ? getUpgradedM3UPlusUrl(targetUrl) : null;
+        body.sourceType === "m3u_url" ? upgradeM3uPlaylistUrl(targetUrl) : null;
       if (upgradedUrl) {
         try {
           const plusText = await fetchPlaylistWithFallback(upgradedUrl);
@@ -105,7 +95,7 @@ export async function POST(req: NextRequest) {
           }
         } catch (upErr) {
           const msg = upErr instanceof Error ? upErr.message : "";
-          if (/\bHTTP\s+(401|403|458|459)\b/.test(msg)) {
+          if (/\bHTTP\s+(401|403|458|459|511|512)\b/.test(msg)) {
             throw upErr;
           }
           // Fall back to original URL only on non-auth/lock errors
