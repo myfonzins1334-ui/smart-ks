@@ -1,9 +1,28 @@
-const { app, BrowserWindow, shell, Menu, ipcMain, dialog, Notification } = require("electron");
+const { app, BrowserWindow, shell, Menu, ipcMain, dialog, Notification, powerSaveBlocker } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
 const zlib = require("zlib");
+
+// Unlock hardware VideoToolbox H.264/HEVC 4K 60fps decoding & disable background throttling on MacBook/Windows
+app.commandLine.appendSwitch("ignore-gpu-blocklist");
+app.commandLine.appendSwitch("enable-gpu-rasterization");
+app.commandLine.appendSwitch("enable-zero-copy");
+app.commandLine.appendSwitch("enable-accelerated-video-decode");
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("disable-background-timer-throttling");
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+if (process.platform === "darwin") {
+  app.commandLine.appendSwitch(
+    "enable-features",
+    "PlatformHEVCDecoderSupport,VideoToolboxVideoDecoder,CanvasOopRasterization"
+  );
+  app.commandLine.appendSwitch("disable-features", "CalculateNativeWinOcclusion");
+} else {
+  app.commandLine.appendSwitch("enable-features", "PlatformHEVCDecoderSupport,CanvasOopRasterization");
+}
 
 const BASE_URL = "https://smart-ks.vercel.app";
 const APP_URL = `${BASE_URL}/tv?mode=app`;
@@ -17,6 +36,22 @@ let mainWindow = null;
 let localProxyBaseUrl = "";
 let localProxyServer = null;
 let lastNotifiedVersion = "";
+let powerBlockerId = null;
+
+function setPlaybackPowerSave(active) {
+  try {
+    if (active && powerBlockerId === null) {
+      powerBlockerId = powerSaveBlocker.start("prevent-display-sleep");
+    } else if (!active && powerBlockerId !== null) {
+      if (powerSaveBlocker.isStarted(powerBlockerId)) {
+        powerSaveBlocker.stop(powerBlockerId);
+      }
+      powerBlockerId = null;
+    }
+  } catch {
+    // ignore
+  }
+}
 
 function getSettingsPath() {
   return path.join(app.getPath("userData"), "smartks-settings.json");
@@ -69,7 +104,7 @@ function rewriteM3U8(manifest, baseUrl, proxyPrefix, ua, ref) {
     .join("\n");
 }
 
-function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
+function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0, cookieJar = "", keepAliveHint = false) {
   if (hops > 6) {
     res.writeHead(502, { "Access-Control-Allow-Origin": "*" });
     res.end("Too many redirects");
@@ -87,25 +122,37 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
 
   const client = parsed.protocol === "https:" ? https : http;
   const isLikelyM3u8 = targetUrl.toLowerCase().split("?")[0].endsWith(".m3u8");
+  const useKeepAlive = isLikelyM3u8 || keepAliveHint;
   // Keep-alive pool for HLS chunks; clean dedicated socket for continuous raw .ts live streams
-  const agent = isLikelyM3u8 ? (parsed.protocol === "https:" ? httpsAgent : httpAgent) : false;
+  const agent = useKeepAlive ? (parsed.protocol === "https:" ? httpsAgent : httpAgent) : false;
   const headers = {
     "User-Agent": ua || "IPTVSmartersPro",
     Accept: "*/*",
-    Connection: isLikelyM3u8 ? "keep-alive" : "close",
+    Connection: useKeepAlive ? "keep-alive" : "close",
   };
   if (ref) headers["Referer"] = ref;
+  if (cookieJar) headers["Cookie"] = cookieJar;
   if (req.headers.range) headers["Range"] = req.headers.range;
 
   const upstreamReq = client.get(
     targetUrl,
-    { headers, agent, timeout: 15000 },
+    { headers, agent, timeout: 15000, highWaterMark: 512 * 1024 },
     (upstreamRes) => {
       // Once headers arrive and streaming begins, disable connect timeout so long live streams never cut off
       upstreamReq.setTimeout(0);
       if (upstreamRes.socket) {
         upstreamRes.socket.setNoDelay(true);
       }
+      if (res.socket) {
+        res.socket.setNoDelay(true);
+      }
+
+      const setCookie = upstreamRes.headers["set-cookie"];
+      const nextCookie = Array.isArray(setCookie) && setCookie.length > 0
+        ? String(setCookie[0]).split(";")[0]
+        : typeof setCookie === "string" && setCookie
+          ? setCookie.split(";")[0]
+          : cookieJar;
 
       const status = upstreamRes.statusCode || 200;
       if (status >= 300 && status < 400 && upstreamRes.headers.location) {
@@ -116,7 +163,7 @@ function proxyStreamRequest(targetUrl, req, res, ua, ref, hops = 0) {
         } catch {
           nextUrl = upstreamRes.headers.location;
         }
-        proxyStreamRequest(nextUrl, req, res, ua, ref, hops + 1);
+        proxyStreamRequest(nextUrl, req, res, ua, ref, hops + 1, nextCookie, useKeepAlive);
         return;
       }
 
@@ -516,7 +563,13 @@ function createWindow() {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      backgroundThrottling: false,
     },
+  });
+
+  mainWindow.on("closed", () => {
+    setPlaybackPowerSave(false);
+    mainWindow = null;
   });
 
   mainWindow.loadURL(APP_URL).catch(() => {
@@ -640,6 +693,9 @@ async function fetchM3uFromHomeIp(rawUrl) {
 ipcMain.on("smartks:get-proxy-url", (event) => {
   event.returnValue = localProxyBaseUrl;
 });
+ipcMain.on("smartks:set-playback-active", (_event, active) => {
+  setPlaybackPowerSave(Boolean(active));
+});
 ipcMain.handle("smartks:fetch-m3u", (_e, rawUrl) => fetchM3uFromHomeIp(String(rawUrl || "")));
 ipcMain.handle("smartks:get-auto-update", () => loadSettings().autoUpdate);
 ipcMain.handle("smartks:set-auto-update", (_e, enabled) => {
@@ -665,6 +721,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("window-all-closed", () => {
+  setPlaybackPowerSave(false);
   if (localProxyServer) {
     try {
       localProxyServer.close();

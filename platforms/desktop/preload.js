@@ -3,10 +3,11 @@ const { contextBridge, ipcRenderer } = require("electron");
 const proxyBaseUrl = ipcRenderer.sendSync("smartks:get-proxy-url") || "";
 
 contextBridge.exposeInMainWorld("smartKsDesktop", {
-  version: "2.0.2",
+  version: "2.0.3",
   platform: process.platform,
   proxyBaseUrl,
   fetchM3u: (rawUrl) => ipcRenderer.invoke("smartks:fetch-m3u", String(rawUrl || "")),
+  setPlaybackActive: (active) => ipcRenderer.send("smartks:set-playback-active", Boolean(active)),
   getAutoUpdate: () => ipcRenderer.invoke("smartks:get-auto-update"),
   setAutoUpdate: (enabled) => ipcRenderer.invoke("smartks:set-auto-update", Boolean(enabled)),
   checkForUpdate: () => ipcRenderer.invoke("smartks:check-update"),

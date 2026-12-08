@@ -65,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20002;
-    private static final String CURRENT_VERSION_NAME = "2.0.2";
+    private static final int CURRENT_VERSION_CODE = 20003;
+    private static final String CURRENT_VERSION_NAME = "2.0.3";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -121,7 +121,7 @@ public final class MainActivity extends AppCompatActivity {
     private String deviceMac;
     private String lastPlaylistStamp = "";
     private boolean autoUpdateEnabled = true;
-    private int qualityMode = 0; // 0 = Smart Low-Bitrate (Max Res), 1 = Data Saver 720p, 2 = Ultra Max
+    private int qualityMode = 2; // 0 = Smart Auto (12 Mbps), 1 = Data Saver 720p, 2 = Ultra Max (4K / 60fps)
     private int streamFormatMode = 0; // 0 = Auto (Smart), 1 = Force HLS (.m3u8), 2 = Force MPEG-TS (.ts)
     private int aspectMode = 0; // 0 = Fit, 1 = Fill, 2 = Zoom
     private final StringBuilder digitZapBuffer = new StringBuilder();
@@ -244,7 +244,7 @@ public final class MainActivity extends AppCompatActivity {
 
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         autoUpdateEnabled = sp.getBoolean(KEY_AUTO_UPDATE, true);
-        qualityMode = sp.getInt(KEY_QUALITY, 0);
+        qualityMode = sp.getInt(KEY_QUALITY, 2);
         streamFormatMode = sp.getInt(KEY_STREAM_FORMAT, 0);
         aspectMode = sp.getInt(KEY_ASPECT_MODE, 0);
         deviceMac = getOrCreatePersistentMac();
@@ -353,11 +353,11 @@ public final class MainActivity extends AppCompatActivity {
 
     private void updateQualityButtonText() {
         if (qualityMode == 0) {
-            btnToggleQuality.setText("Quality: Smart Low-Bitrate (Max Res)");
+            btnToggleQuality.setText("Quality: Smart Auto (Max Res)");
         } else if (qualityMode == 1) {
             btnToggleQuality.setText("Quality: Data Saver (720p Low Data)");
         } else {
-            btnToggleQuality.setText("Quality: Ultra Max (4K / Full)");
+            btnToggleQuality.setText("Quality: Max 4K / 60fps");
         }
     }
 
@@ -402,18 +402,20 @@ public final class MainActivity extends AppCompatActivity {
         if (trackSelector == null) return;
         DefaultTrackSelector.Parameters.Builder builder = trackSelector.buildUponParameters();
         if (qualityMode == 0) {
-            // Max resolution supported by TV display at efficient low bitrate (prevents buffering)
+            // Max resolution supported by TV display up to 12 Mbps (supports 1080p60 smoothly)
             builder.clearVideoSizeConstraints()
                     .setViewportSizeToPhysicalDisplaySize(this, true)
-                    .setMaxVideoBitrate(4_500_000);
+                    .setMaxVideoFrameRate(Integer.MAX_VALUE)
+                    .setMaxVideoBitrate(12_000_000);
         } else if (qualityMode == 1) {
             // Data Saver: smooth 720p at low bitrate
             builder.setMaxVideoSize(1280, 720)
                     .setMaxVideoBitrate(1_800_000);
         } else {
-            // Ultra Max: unrestricted 4K / max bitrate
+            // Max 4K / 60fps: unrestricted resolution, framerate & bitrate
             builder.clearVideoSizeConstraints()
                     .clearViewportSizeConstraints()
+                    .setMaxVideoFrameRate(Integer.MAX_VALUE)
                     .setMaxVideoBitrate(Integer.MAX_VALUE);
         }
         trackSelector.setParameters(builder.build());

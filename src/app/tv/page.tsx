@@ -39,7 +39,7 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.2";
+const WEB_VERSION = "2.0.3";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {
@@ -64,6 +64,7 @@ interface DesktopBridge {
   platform: string;
   proxyBaseUrl?: string;
   fetchM3u?: (rawUrl: string) => Promise<string>;
+  setPlaybackActive?: (active: boolean) => void;
   getAutoUpdate: () => Promise<boolean>;
   setAutoUpdate: (enabled: boolean) => Promise<boolean>;
   checkForUpdate: () => Promise<UpdateInfoPayload>;
@@ -104,7 +105,7 @@ export default function TVPlayerPage() {
   const [liteMode, setLiteMode] = useState(false);
   const [autoUpdate, setAutoUpdate] = useState(true);
   const [autoSkipBroken, setAutoSkipBroken] = useState(false);
-  const [qualityMode, setQualityMode] = useState<QualityMode>("efficient");
+  const [qualityMode, setQualityMode] = useState<QualityMode>("max");
   const [streamFormat, setStreamFormat] = useState<StreamFormatMode>("auto");
   const [aspectMode, setAspectMode] = useState<AspectMode>("fit");
   const [digitZapOsd, setDigitZapOsd] = useState<string>("");
@@ -996,18 +997,18 @@ export default function TVPlayerPage() {
         <div className="rounded-xl border border-white/[0.08] bg-[#050507] p-3.5 space-y-2.5">
           <div>
             <div className="text-[13px] font-medium text-white">Stream Quality &amp; Bitrate</div>
-            <p className="mt-0.5 text-[11px] text-zinc-500">
-              Max resolution at the lowest stable bitrate to prevent buffering.
-            </p>
-          </div>
-          <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1">
-            {(
-              [
-                { id: "efficient", label: "Smart Low-Bitrate" },
-                { id: "saver", label: "Data Saver 720p" },
-                { id: "max", label: "Ultra Max" },
-              ] as const
-            ).map((opt) => (
+              <p className="mt-0.5 text-[11px] text-zinc-500">
+                Max resolution &amp; 50/60fps hardware decoding by default; lower on slow Wi-Fi.
+              </p>
+            </div>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border border-white/[0.08] bg-[#0A0A0D] p-1">
+              {(
+                [
+                  { id: "max", label: "Max 4K / 60fps" },
+                  { id: "efficient", label: "Smart Auto" },
+                  { id: "saver", label: "Saver 720p" },
+                ] as const
+              ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"

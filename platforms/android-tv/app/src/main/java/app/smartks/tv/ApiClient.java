@@ -66,8 +66,8 @@ public final class ApiClient {
         String apkUrl = downloads != null ? downloads.optString("android", "") : "";
         String notes = res.optString("notes", "Ultra-low latency streaming & performance improvements.");
         return new VersionInfo(
-                res.optString("version", "2.0.2"),
-                res.optInt("versionCode", 20002),
+                res.optString("version", "2.0.3"),
+                res.optInt("versionCode", 20003),
                 apkUrl,
                 notes
         );
@@ -80,7 +80,7 @@ public final class ApiClient {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(25000);
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.2");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.3");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -317,7 +317,7 @@ public final class ApiClient {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.2");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.3");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

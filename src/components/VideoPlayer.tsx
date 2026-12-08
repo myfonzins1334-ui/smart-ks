@@ -116,52 +116,149 @@ function looksLikeRawMpegTs(rawUrl: string): boolean {
   return false;
 }
 
+function getLevelFps(lvl: { frameRate?: number; attrs?: Record<string, string> }): number {
+  if (typeof lvl.frameRate === "number" && lvl.frameRate > 0) return lvl.frameRate;
+  const raw = lvl.attrs?.["FRAME-RATE"];
+  const parsed = raw ? parseFloat(raw) : 0;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function isVideoCodecPlayable(videoCodec?: string): boolean {
+  if (
+    !videoCodec ||
+    typeof MediaSource === "undefined" ||
+    typeof MediaSource.isTypeSupported !== "function"
+  ) {
+    return true;
+  }
+  return MediaSource.isTypeSupported(`video/mp4; codecs="${videoCodec}"`);
+}
+
+function createMpegtsConfig(useWorker: boolean) {
+  return {
+    enableWorker: useWorker,
+    enableStashBuffer: true, // Absorbs 15-30 Mbps 60fps IPTV bursts cleanly (zero stutter)
+    stashInitialSize: 1024 * 1024,
+    lazyLoad: false,
+    deferLoadAfterSourceOpen: false,
+    fixAudioTimestampGap: true,
+    liveBufferLatencyChasing: false, // Never forcibly seeks/jumps mid-playback
+    liveSync: true,
+    liveSyncTargetLatency: 3.8, // Smooth jitter cushion preserves 50/60Hz frame cadence
+    liveSyncMaxLatency: 9.0,
+    liveSyncPlaybackRate: 1.015, // Gentle 1.5% catch-up with zero frame-pacing judder
+    autoCleanupSourceBuffer: true,
+    autoCleanupMaxBackwardDuration: 24,
+    autoCleanupMinBackwardDuration: 12,
+  };
+}
+
+function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeof Hls>[0]> {
+  return {
+    enableWorker: !isSafariBrowser(),
+    lowLatencyMode: false, // Standard IPTV HLS stability: prevents 404/underrun micro-stutters
+    startFragPrefetch: true, // Fast channel start without sacrificing stability
+    startLevel: mode === "saver" ? 0 : -1,
+    capLevelToPlayerSize: mode === "saver",
+    abrEwmaDefaultEstimate:
+      mode === "saver" ? 1_200_000 : mode === "max" ? 25_000_000 : 8_000_000,
+    abrBandWidthFactor: 0.85,
+    abrBandWidthUpFactor: 0.72,
+    maxBufferLength: 24,
+    maxMaxBufferLength: 48,
+    maxBufferSize: 100 * 1000 * 1000, // 100 MB buffer handles 4K / 60fps streams without truncation
+    backBufferLength: 12,
+    liveSyncDurationCount: 3, // Broadcast-stable live cushion
+    liveMaxLatencyDurationCount: 8,
+    maxLiveSyncPlaybackRate: 1.02, // Clean 60Hz VSync lock without micro-judder
+    maxBufferHole: 1.2, // Steps cleanly over IPTV PTS timestamp gaps
+    maxStarvationDelay: 4,
+    maxLoadingDelay: 4,
+    nudgeOffset: 0.25,
+    nudgeMaxRetry: 15,
+    fragLoadingTimeOut: 28000,
+    manifestLoadingTimeOut: 15000,
+    levelLoadingTimeOut: 15000,
+    fragLoadingMaxRetry: 4,
+    manifestLoadingMaxRetry: 2,
+  };
+}
+
 /**
  * Selects the optimal HLS variant index:
- * - "efficient": Max resolution supported by the screen at the LOWEST bitrate available for that resolution!
+ * - "max": Highest resolution (4K > 1080p > 720p), prioritizing 50/60fps & highest bitrate.
+ * - "efficient": Max resolution supported by the screen (up to 4K), preferring 50/60fps at clean bitrate.
  * - "saver": Best variant <= 720p with lowest bitrate (ideal for slow Wi-Fi / low data).
- * - "max": Highest resolution & bitrate available.
  */
 function pickOptimalLevel(
-  levels: Array<{ height?: number; width?: number; bitrate?: number }>,
+  levels: Array<{
+    height?: number;
+    width?: number;
+    bitrate?: number;
+    frameRate?: number;
+    videoCodec?: string;
+    attrs?: Record<string, string>;
+  }>,
   mode: QualityMode,
   displayHeight: number
 ): number {
   if (!levels || levels.length <= 1) return -1;
 
+  const playableIndices = levels
+    .map((lvl, idx) => (isVideoCodecPlayable(lvl.videoCodec) ? idx : -1))
+    .filter((idx) => idx >= 0);
+  const candidates = playableIndices.length > 0 ? playableIndices : levels.map((_, i) => i);
+
   if (mode === "max") {
-    let bestIdx = 0;
-    for (let i = 1; i < levels.length; i++) {
+    let bestIdx = candidates[0];
+    for (let k = 1; k < candidates.length; k++) {
+      const i = candidates[k];
       const a = levels[i];
       const b = levels[bestIdx];
       const hDiff = (a.height || 0) - (b.height || 0);
-      if (hDiff > 0 || (hDiff === 0 && (a.bitrate || 0) > (b.bitrate || 0))) {
+      if (hDiff > 0) {
         bestIdx = i;
+      } else if (hDiff === 0) {
+        const fpsA = getLevelFps(a);
+        const fpsB = getLevelFps(b);
+        const highFpsA = fpsA >= 48 ? 1 : 0;
+        const highFpsB = fpsB >= 48 ? 1 : 0;
+        if (highFpsA > highFpsB) {
+          bestIdx = i;
+        } else if (highFpsA === highFpsB) {
+          if (fpsA > fpsB + 1 || (Math.abs(fpsA - fpsB) <= 1 && (a.bitrate || 0) > (b.bitrate || 0))) {
+            bestIdx = i;
+          }
+        }
       }
     }
     return bestIdx;
   }
 
   const maxAllowedHeight =
-    mode === "saver" ? 720 : Math.max(720, Math.min(2160, displayHeight || 1080));
+    mode === "saver" ? 720 : Math.max(1080, Math.min(2160, displayHeight || 2160));
 
   // Find the highest resolution within the screen's physical limit
   let targetHeight = 0;
-  for (const lvl of levels) {
-    const h = lvl.height || 0;
+  for (const i of candidates) {
+    const h = levels[i].height || 0;
     if (h > targetHeight && h <= maxAllowedHeight) {
       targetHeight = h;
     }
   }
 
-  if (targetHeight === 0) return 0; // Fallback to lowest available
+  if (targetHeight === 0) return candidates[0]; // Fallback to lowest available
 
-  // Among all streams at targetHeight, pick the MOST EFFICIENT (lowest bitrate) encoding!
+  // Among all streams at targetHeight, keep high-FPS (50/60fps) if available, with lowest clean bitrate
+  const hasHighFpsAtTarget = candidates.some(
+    (i) => (levels[i].height || 0) === targetHeight && getLevelFps(levels[i]) >= 48
+  );
   let bestIdx = -1;
   let lowestBitrate = Infinity;
-  for (let i = 0; i < levels.length; i++) {
+  for (const i of candidates) {
     const lvl = levels[i];
     if ((lvl.height || 0) === targetHeight) {
+      if (hasHighFpsAtTarget && getLevelFps(lvl) < 48) continue;
       const br = lvl.bitrate || Infinity;
       if (br < lowestBitrate) {
         lowestBitrate = br;
@@ -179,7 +276,7 @@ export function VideoPlayer({
   group,
   userAgent,
   referer,
-  qualityMode = "efficient",
+  qualityMode = "max",
   streamFormat = "auto",
   aspectMode = "fit",
   autoSkipBroken = false,
@@ -224,9 +321,51 @@ export function VideoPlayer({
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let skipTimer: ReturnType<typeof setTimeout> | null = null;
     let stallInterval: ReturnType<typeof setInterval> | null = null;
+    let fpsTimer: ReturnType<typeof setTimeout> | null = null;
     let lastHttpErrorCode = 0;
 
+    window.smartKsDesktop?.setPlaybackActive?.(true);
+
+    const scheduleFpsProbe = () => {
+      if (fpsTimer) clearTimeout(fpsTimer);
+      fpsTimer = setTimeout(() => {
+        if (cancelled || video.paused || !video.videoHeight) return;
+        const q1 = video.getVideoPlaybackQuality?.();
+        const t1 = performance.now();
+        const f1 = q1?.totalVideoFrames ?? 0;
+        fpsTimer = setTimeout(() => {
+          if (cancelled || video.paused || !video.videoHeight) return;
+          const q2 = video.getVideoPlaybackQuality?.();
+          const dt = performance.now() - t1;
+          const f2 = q2?.totalVideoFrames ?? 0;
+          const measuredFps = dt > 500 && f2 > f1 ? Math.round(((f2 - f1) * 1000) / dt) : 0;
+          const fpsTag =
+            measuredFps >= 48
+              ? `${measuredFps >= 55 ? 60 : 50}fps`
+              : measuredFps >= 20
+                ? `${measuredFps}fps`
+                : "";
+          const resLabel = video.videoHeight >= 2000 ? `4K ${video.videoHeight}p` : `${video.videoHeight}p`;
+          setStatusForUrl((prev) => {
+            if (prev.key !== url) return prev;
+            const hasBitrate = prev.streamBadge?.includes("Mbps");
+            if (hasBitrate && fpsTag && !prev.streamBadge?.includes("fps")) {
+              return { ...prev, streamBadge: prev.streamBadge!.replace(" · Stable", ` · ${fpsTag}`) };
+            }
+            if (!prev.streamBadge) {
+              return { ...prev, streamBadge: fpsTag ? `${resLabel} · ${fpsTag}` : resLabel };
+            }
+            return prev;
+          });
+        }, 2000);
+      }, 1500);
+    };
+
     const cleanupPlayers = () => {
+      if (fpsTimer) {
+        clearTimeout(fpsTimer);
+        fpsTimer = null;
+      }
       if (retryTimer) {
         clearTimeout(retryTimer);
         retryTimer = null;
@@ -277,32 +416,22 @@ export function VideoPlayer({
         const useWorker = !isSafariBrowser();
         const player = mpegts.createPlayer(
           { type: "mpegts", isLive: true, url: absoluteStreamUrl },
-          {
-            enableWorker: useWorker,
-            enableStashBuffer: true, // Absorbs IPTV TCP packet bursts cleanly (zero stutter!)
-            stashInitialSize: 384 * 1024,
-            liveBufferLatencyChasing: false, // Never forcibly seeks/jumps mid-playback
-            liveSync: true,
-            liveSyncTargetLatency: 2.5, // Healthy cushion for 2-4s IPTV GOP keyframes
-            liveSyncMaxLatency: 6.5,
-            liveSyncPlaybackRate: 1.04, // Gentle 4% catch-up with zero audio distortion
-            autoCleanupSourceBuffer: true,
-            autoCleanupMaxBackwardDuration: 15,
-            autoCleanupMinBackwardDuration: 8,
-          }
+          createMpegtsConfig(useWorker)
         ) as unknown as MpegtsPlayerLike;
         mpegtsPlayer = player;
         player.attachMediaElement(video);
         player.on(mpegts.Events.MEDIA_INFO, (info: unknown) => {
           if (cancelled || !info || typeof info !== "object") return;
-          const mi = info as { width?: number; height?: number; videoCodec?: string };
-          const res = mi.height ? `${mi.height}p` : "Live";
+          const mi = info as { width?: number; height?: number; fps?: number };
+          const res = mi.height ? (mi.height >= 2000 ? `4K ${mi.height}p` : `${mi.height}p`) : "Live";
+          const fpsTag = mi.fps && mi.fps >= 20 ? `${Math.round(mi.fps)}fps` : "";
           setStatusForUrl({
             key: url,
             error: null,
             notice: null,
-            streamBadge: `${res} · TS · Stable`,
+            streamBadge: fpsTag ? `${res} · ${fpsTag} · TS` : `${res} · TS`,
           });
+          scheduleFpsProbe();
         });
         player.on(mpegts.Events.ERROR, (errType: unknown, errDetail: unknown, errInfo: unknown) => {
           const infoObj = (errInfo && typeof errInfo === "object" ? errInfo : {}) as {
@@ -435,25 +564,13 @@ export function VideoPlayer({
               handleStreamDrop();
               return;
             }
-            const fallbackHls = new Hls({
-              enableWorker: true,
-              lowLatencyMode: false,
-              startFragPrefetch: true,
-              liveSyncDurationCount: 2.5,
-              liveMaxLatencyDurationCount: 6,
-              maxLiveSyncPlaybackRate: 1.05,
-              maxBufferLength: 16,
-              maxMaxBufferLength: 32,
-              backBufferLength: 10,
-              maxBufferHole: 0.8,
-              manifestLoadingMaxRetry: 2,
-              fragLoadingMaxRetry: 3,
-            });
+            const fallbackHls = new Hls(createHlsConfig(qualityMode));
             hls = fallbackHls;
             fallbackHls.loadSource(streamUrl);
             fallbackHls.attachMedia(video);
             fallbackHls.on(Hls.Events.MANIFEST_PARSED, () => {
               video.play().catch(() => {});
+              scheduleFpsProbe();
             });
             fallbackHls.on(Hls.Events.ERROR, (_e, d) => {
               if (d.fatal && !cancelled) handleStreamDrop();
@@ -463,33 +580,7 @@ export function VideoPlayer({
         }
 
         if (Hls.isSupported()) {
-          const instance = new Hls({
-            enableWorker: true,
-            lowLatencyMode: false, // Standard IPTV HLS stability: prevents 404/underrun micro-stutters
-            startFragPrefetch: true, // Fast channel start without sacrificing stability
-            startLevel: 0, // Instant first frame, then locks onto max-res efficient bitrate
-            capLevelToPlayerSize: qualityMode !== "max",
-            abrEwmaDefaultEstimate: qualityMode === "saver" ? 1_200_000 : 2_400_000,
-            abrBandWidthFactor: 0.78,
-            abrBandWidthUpFactor: 0.65,
-            maxBufferLength: 16,
-            maxMaxBufferLength: 32,
-            maxBufferSize: 32 * 1000 * 1000,
-            backBufferLength: 10,
-            liveSyncDurationCount: 2.5, // Broadcast-stable live cushion
-            liveMaxLatencyDurationCount: 6,
-            maxLiveSyncPlaybackRate: 1.05, // Silky 5% smooth catch-up (zero stutter)
-            maxBufferHole: 0.8, // Steps cleanly over IPTV PTS timestamp gaps
-            maxStarvationDelay: 4,
-            maxLoadingDelay: 4,
-            nudgeOffset: 0.2,
-            nudgeMaxRetry: 12,
-            fragLoadingTimeOut: 28000,
-            manifestLoadingTimeOut: 15000,
-            levelLoadingTimeOut: 15000,
-            fragLoadingMaxRetry: 4,
-            manifestLoadingMaxRetry: 2,
-          });
+          const instance = new Hls(createHlsConfig(qualityMode));
           hls = instance;
           instance.loadSource(streamUrl);
           instance.attachMedia(video);
@@ -498,26 +589,34 @@ export function VideoPlayer({
             const screenH =
               typeof window !== "undefined"
                 ? Math.round((window.screen?.height || 1080) * Math.min(window.devicePixelRatio || 1, 2))
-                : 1080;
+                : 2160;
             const optimal = pickOptimalLevel(data.levels, qualityMode, screenH);
-            if (optimal >= 0) {
-              // Cap max ABR level to the most bandwidth-efficient encoding at max display resolution!
+            if (qualityMode === "max") {
+              instance.autoLevelCapping = -1;
+            } else if (optimal >= 0) {
               instance.autoLevelCapping = optimal;
+            }
+            if (optimal >= 0) {
+              instance.startLevel = optimal;
               instance.nextLevel = optimal;
             }
             video.play().catch(() => {});
+            scheduleFpsProbe();
           });
 
           instance.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
             const lvl = instance.levels[data.level];
             if (!lvl || cancelled) return;
-            const res = lvl.height ? `${lvl.height}p` : "Live";
+            const res = lvl.height ? (lvl.height >= 2000 ? `4K ${lvl.height}p` : `${lvl.height}p`) : "Live";
+            const fps = getLevelFps(lvl);
+            const fpsTag = fps >= 20 ? `${Math.round(fps)}fps` : "";
             const mbps = lvl.bitrate ? `${(lvl.bitrate / 1_000_000).toFixed(1)} Mbps` : "";
+            const parts = [res, fpsTag, mbps, "Stable"].filter(Boolean);
             setStatusForUrl({
               key: url,
               error: null,
               notice: null,
-              streamBadge: mbps ? `${res} · ${mbps} · Stable` : `${res} · Stable`,
+              streamBadge: parts.join(" · "),
             });
           });
 
@@ -549,8 +648,19 @@ export function VideoPlayer({
               return;
             }
 
-            // Never feed an .m3u8 manifest URL into mpegts.js; fail over directly to backup/TS!
+            // Never feed an .m3u8 manifest URL into mpegts.js; on Safari try native AVFoundation HLS before failing over
             if (isLikelyM3u8Url(rawTarget)) {
+              if (
+                isSafariBrowser() &&
+                video.canPlayType("application/vnd.apple.mpegurl") &&
+                video.src !== streamUrl
+              ) {
+                cleanupPlayers();
+                video.src = streamUrl;
+                video.play().catch(() => {});
+                scheduleFpsProbe();
+                return;
+              }
               handleStreamDrop();
               return;
             }
@@ -571,6 +681,7 @@ export function VideoPlayer({
 
     return () => {
       cancelled = true;
+      window.smartKsDesktop?.setPlaybackActive?.(false);
       cleanupPlayers();
       video.removeAttribute("src");
       video.load();
@@ -629,7 +740,8 @@ export function VideoPlayer({
         controls
         playsInline
         preload="auto"
-        className={`h-full w-full ${videoObjectClass}`}
+        style={{ transform: "translateZ(0)" }}
+        className={`h-full w-full will-change-transform ${videoObjectClass}`}
       />
 
       <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-5 py-4 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity duration-200">
