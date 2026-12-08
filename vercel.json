@@ -1,5 +1,5 @@
 {
-  "regions": ["fra1"],
+  "regions": ["iad1"],
   "redirects": [
     {
       "source": "/(.*)",

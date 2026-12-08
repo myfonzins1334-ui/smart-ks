@@ -136,13 +136,28 @@ export default function TVPlayerPage() {
   const initialPlaylistStampRef = useRef<string>("");
   const failedPlaylistStampRef = useRef<string>("");
   const failedPlaylistCooldownUntilRef = useRef<number>(0);
+  const loadInFlightRef = useRef<{ key: string; promise: Promise<boolean>; token: object } | null>(null);
+  const refreshInFlightRef = useRef<{ promise: Promise<void>; token: object } | null>(null);
 
-  const loadPlaylist = useCallback(async (pl: PlaylistConfig): Promise<boolean> => {
-    setLoadingChannels(true);
-    setLoadError(null);
-    setSourceMode("private");
-    sourceModeRef.current = "private";
-    try {
+  const loadPlaylist = useCallback((pl: PlaylistConfig): Promise<boolean> => {
+    const reqKey = JSON.stringify([
+      pl.sourceType,
+      pl.m3uUrl || "",
+      pl.xtreamHost || "",
+      pl.xtreamUser || "",
+      pl.m3uText?.length || 0,
+    ]);
+    if (loadInFlightRef.current && loadInFlightRef.current.key === reqKey) {
+      return loadInFlightRef.current.promise;
+    }
+
+    const token = {};
+    const promise = (async (): Promise<boolean> => {
+      setLoadingChannels(true);
+      setLoadError(null);
+      setSourceMode("private");
+      sourceModeRef.current = "private";
+      try {
       // 1. Direct Home-IP fetch & local parse on Desktop (macOS / Windows) or inline M3U text:
       // Keeps M3U download + live stream 100% on the user's single home IP (zero cloud IP mismatch!)
       let parsedLocally: ReturnType<typeof parseM3UText> | null = null;
@@ -234,7 +249,14 @@ export default function TVPlayerPage() {
       return false;
     } finally {
       setLoadingChannels(false);
+      if (loadInFlightRef.current?.token === token) {
+        loadInFlightRef.current = null;
+      }
     }
+    })();
+
+    loadInFlightRef.current = { key: reqKey, promise, token };
+    return promise;
   }, []);
 
   const loadPublicPack = useCallback(async (packId: string) => {
@@ -364,62 +386,74 @@ export default function TVPlayerPage() {
   }, [playlists]);
 
   const refreshFromServer = useCallback(
-    async (mac: string, force = false) => {
-      try {
-        const res = await fetch(`/api/pair?mac=${encodeURIComponent(mac)}`, {
-          cache: "no-store",
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        const incoming: PlaylistConfig[] = Array.isArray(data.playlists) ? data.playlists : [];
-        if (incoming.length > 0) {
-          const stamp = `${incoming[0].id}:${incoming[0].updatedAt}`;
-          if (!force && startupPhaseRef.current === "loading_public") {
-            return;
-          }
-          if (
-            !force &&
-            sourceModeRef.current === "public" &&
-            initialPlaylistStampRef.current &&
-            stamp === initialPlaylistStampRef.current
-          ) {
-            return;
-          }
-          if (
-            !force &&
-            stamp === failedPlaylistStampRef.current &&
-            Date.now() < failedPlaylistCooldownUntilRef.current
-          ) {
-            return;
-          }
-          if (force || stamp !== lastPlaylistStampRef.current) {
-            setPlaylists(incoming);
-            const ok = await loadPlaylist(incoming[0]);
-            if (ok) {
-              lastPlaylistStampRef.current = stamp;
-              failedPlaylistStampRef.current = "";
-              failedPlaylistCooldownUntilRef.current = 0;
-              startupPhaseRef.current = "ready";
-              sourceModeRef.current = "private";
-              setStartupPhase("ready");
-              setShowMacOverlay(false);
-            } else {
-              failedPlaylistStampRef.current = stamp;
-              failedPlaylistCooldownUntilRef.current = Date.now() + 45_000;
+    (mac: string, force = false): Promise<void> => {
+      if (refreshInFlightRef.current && !force) {
+        return refreshInFlightRef.current.promise;
+      }
+      const token = {};
+      const promise = (async () => {
+        try {
+          const res = await fetch(`/api/pair?mac=${encodeURIComponent(mac)}`, {
+            cache: "no-store",
+          });
+          if (!res.ok) return;
+          const data = await res.json();
+          const incoming: PlaylistConfig[] = Array.isArray(data.playlists) ? data.playlists : [];
+          if (incoming.length > 0) {
+            const stamp = `${incoming[0].id}:${incoming[0].updatedAt}`;
+            if (!force && startupPhaseRef.current === "loading_public") {
+              return;
+            }
+            if (
+              !force &&
+              sourceModeRef.current === "public" &&
+              initialPlaylistStampRef.current &&
+              stamp === initialPlaylistStampRef.current
+            ) {
+              return;
+            }
+            if (
+              !force &&
+              stamp === failedPlaylistStampRef.current &&
+              Date.now() < failedPlaylistCooldownUntilRef.current
+            ) {
+              return;
+            }
+            if (force || stamp !== lastPlaylistStampRef.current) {
+              setPlaylists(incoming);
+              const ok = await loadPlaylist(incoming[0]);
+              if (ok) {
+                lastPlaylistStampRef.current = stamp;
+                failedPlaylistStampRef.current = "";
+                failedPlaylistCooldownUntilRef.current = 0;
+                startupPhaseRef.current = "ready";
+                sourceModeRef.current = "private";
+                setStartupPhase("ready");
+                setShowMacOverlay(false);
+              } else {
+                failedPlaylistStampRef.current = stamp;
+                failedPlaylistCooldownUntilRef.current = Date.now() + 45_000;
+              }
+            }
+          } else if (lastPlaylistStampRef.current !== "") {
+            lastPlaylistStampRef.current = "";
+            initialPlaylistStampRef.current = "";
+            setPlaylists([]);
+            if (sourceModeRef.current === "private") {
+              setChannels([]);
+              setSelectedChannel(null);
             }
           }
-        } else if (lastPlaylistStampRef.current !== "") {
-          lastPlaylistStampRef.current = "";
-          initialPlaylistStampRef.current = "";
-          setPlaylists([]);
-          if (sourceModeRef.current === "private") {
-            setChannels([]);
-            setSelectedChannel(null);
+        } catch {
+          // ignore
+        } finally {
+          if (refreshInFlightRef.current?.token === token) {
+            refreshInFlightRef.current = null;
           }
         }
-      } catch {
-        // ignore
-      }
+      })();
+      refreshInFlightRef.current = { promise, token };
+      return promise;
     },
     [loadPlaylist]
   );
