@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "2.0.8";
+const FALLBACK_VERSION = "2.0.9";
 const DEFAULT_NOTES =
-  "Fixes channel zapping after RTK/first channel on M3U & M3U Plus: MP2/decode recovery, HTTP 458/403 failover, query-param preservation & fast startup.";
+  "Fixes instant channel switching after RTK on M3U & M3U Plus: TS-first zero-lock zapping, keyframe resync, HLS failover & HTTP 458 slot release recovery.";
 
 interface GitHubAsset {
   name: string;

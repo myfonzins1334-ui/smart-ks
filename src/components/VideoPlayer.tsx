@@ -339,13 +339,14 @@ export function VideoPlayer({
     const backups =
       derivedHls && !rawBackups.includes(derivedHls) ? [...rawBackups, derivedHls] : rawBackups;
     if (streamFormat === "auto" && looksLikeRawMpegTs(normalizedUrl)) {
-      // Both Web & Desktop: prefer HLS (.m3u8) first because Hls.js transmuxes MP2/MP3/AAC seamlessly
-      // into ISO-BMFF MSE (unlike raw mpegts.js which crashes Chrome SourceBuffer on MP2 broadcast audio),
-      // while keeping raw .ts immediately next as backup if a server omits HLS.
       const hlsMirror = backups.find((u) => u.toLowerCase().includes(".m3u8"));
-      if (hlsMirror) {
+      if (isSafariBrowser() && hlsMirror) {
+        // Safari plays native AVFoundation HLS cleanly
         return Array.from(new Set([hlsMirror, normalizedUrl, ...backups].filter(Boolean)));
       }
+      // Chromium / Brave / Edge / Desktop Electron: try raw .ts first because closing a TS socket releases
+      // max_connections=1 slots immediately (<600ms vs 20s HLS session locks!), keeping .m3u8 right behind as failover.
+      return Array.from(new Set([normalizedUrl, ...backups].filter(Boolean)));
     }
     const primary = rewriteXtreamFormat(normalizedUrl, streamFormat);
     const list = [primary, normalizedUrl, ...backups].filter(Boolean);
@@ -446,19 +447,19 @@ export function VideoPlayer({
       streamUrl: string,
       rawTarget: string,
       canRetryWithCloudProxy: boolean,
-      onFail: () => void
+      onFail: (decodeError?: boolean) => void
     ) => {
       let failed = false;
-      const failOnce = () => {
+      const failOnce = (decodeError = false) => {
         if (failed || cancelled) return;
         failed = true;
-        onFail();
+        onFail(decodeError);
       };
       try {
         const mod = await getMpegtsModule();
         const mpegts = mod.default;
         if (cancelled || !mpegts.isSupported()) {
-          failOnce();
+          failOnce(false);
           return;
         }
         cleanupPlayers();
@@ -472,11 +473,9 @@ export function VideoPlayer({
           createMpegtsConfig(useWorker)
         ) as unknown as MpegtsPlayerLike;
         mpegtsPlayer = player;
-        // Immediate fail-fast if Chromium SourceBuffer rejects MP2 / AC3 / incompatible codec
+        // Immediate fail-fast if Chromium SourceBuffer rejects mid-GOP / MP2 / AC3 frame
         video.onerror = () => {
-          if (cancelled || failed) return;
-          failed = true;
-          onFail();
+          failOnce(true);
         };
         player.attachMediaElement(video);
         player.on(mpegts.Events.MEDIA_INFO, (info: unknown) => {
@@ -633,18 +632,19 @@ export function VideoPlayer({
         }));
       }
 
-      // Up to 2 gentle grace retries on transient HTTP 458 (fast channel zap on max_connections=1 lines);
-      // lock only the failing target URL (never the entire host, so .ts <-> .m3u8 failover stays intact).
-      const handleStreamDrop = () => {
+      // Up to 6 patient grace retries on transient HTTP 458 (max_connections=1 slot releasing during zap);
+      // on MSE decode errors (e.g. mid-GOP non-IDR TS join), retry once after 350ms to catch next keyframe
+      // before falling back immediately to .m3u8 / backup mirror.
+      const handleStreamDrop = (decodeError = false) => {
         if (cancelled) return;
-        const isTransientZapLock = lastHttpErrorCode === 458 && attempt < 2;
+        const isTransientZapLock = lastHttpErrorCode === 458 && attempt < 6;
         const isHardReject =
           !isTransientZapLock &&
           [401, 403, 404, 405, 458, 459, 511, 512, 513, 551].includes(lastHttpErrorCode);
         if (!isTransientZapLock && [401, 403, 404, 405, 511, 512, 513].includes(lastHttpErrorCode)) {
           lockedTargets.add(rawTarget);
         }
-        const maxRetries = isTransientZapLock ? 2 : isHardReject ? 0 : 2;
+        const maxRetries = isTransientZapLock ? 6 : decodeError ? 1 : isHardReject ? 0 : 2;
         if (attempt < maxRetries) {
           const nextAttempt = attempt + 1;
           setStatusForUrl((prev) => ({
@@ -653,13 +653,18 @@ export function VideoPlayer({
             error: null,
             notice:
               lastHttpErrorCode === 458
-                ? "Waiting for previous stream slot to close..."
-                : `Reconnecting stream (${nextAttempt}/${maxRetries})...`,
+                ? "Waiting for previous channel slot to close..."
+                : decodeError
+                  ? "Syncing video keyframe..."
+                  : `Reconnecting stream (${nextAttempt}/${maxRetries})...`,
           }));
-          retryTimer = setTimeout(
-            () => tryCandidate(idx, nextAttempt),
-            lastHttpErrorCode === 458 ? nextAttempt * 900 : nextAttempt * 900
-          );
+          const waitMs =
+            lastHttpErrorCode === 458
+              ? Math.min(2500, nextAttempt * 900)
+              : decodeError
+                ? 350
+                : nextAttempt * 900;
+          retryTimer = setTimeout(() => tryCandidate(idx, nextAttempt), waitMs);
         } else {
           retryTimer = setTimeout(() => tryCandidate(idx + 1, 0), isHardReject ? 350 : 200);
         }
@@ -691,7 +696,7 @@ export function VideoPlayer({
               startStream(buildCloudStreamUrl(rawTarget, userAgent, referer), false);
               return;
             }
-            handleStreamDrop();
+            handleStreamDrop(false);
           };
           video.src = streamUrl;
           video.play().catch(() => {});
@@ -725,7 +730,7 @@ export function VideoPlayer({
                 // fall through to backup mirror / error UI
               }
             }
-            handleStreamDrop();
+            handleStreamDrop(true);
           };
 
           // Universal startup & playback stall watchdog (covers dead manifests, chunk loops, & paused decode hangs)
@@ -736,7 +741,7 @@ export function VideoPlayer({
           stallInterval = setInterval(() => {
             if (cancelled) return;
             if (video.error) {
-              handleStreamDrop();
+              handleStreamDrop(true);
               return;
             }
             if (video.readyState === 0 && video.videoWidth === 0) {
