@@ -4,7 +4,7 @@ const fs = require("fs");
 const http = require("http");
 const https = require("https");
 
-const BASE_URL = "https://smart-ks-b7us.vercel.app";
+const BASE_URL = "https://smart-ks.vercel.app";
 const APP_URL = `${BASE_URL}/tv?mode=app`;
 const VERSION_API = `${BASE_URL}/api/version`;
 
