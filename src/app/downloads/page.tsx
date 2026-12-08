@@ -49,12 +49,18 @@ export default function DownloadsPage() {
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
 
-    fetch(`https://api.github.com/repos/${REPO}/releases/latest`)
+    fetch(`https://api.github.com/repos/${REPO}/releases?per_page=5`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (data?.tag_name) {
-          setReleaseTag(data.tag_name);
-          setAssets(Array.isArray(data.assets) ? data.assets : []);
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setReleaseTag(list[0].tag_name);
+          const merged: ReleaseAsset[] = [];
+          for (const rel of list) {
+            if (Array.isArray(rel.assets)) {
+              for (const a of rel.assets) merged.push(a);
+            }
+          }
+          setAssets(merged);
         }
       })
       .catch(() => {})
