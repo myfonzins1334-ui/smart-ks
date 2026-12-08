@@ -48,8 +48,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String PREFS = "smartks_prefs";
     private static final String KEY_MAC = "device_mac";
     private static final String KEY_AUTO_UPDATE = "auto_update";
-    private static final int CURRENT_VERSION_CODE = 10400;
-    private static final String CURRENT_VERSION_NAME = "1.4.0";
+    private static final int CURRENT_VERSION_CODE = 10500;
+    private static final String CURRENT_VERSION_NAME = "1.5.0";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
