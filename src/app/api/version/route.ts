@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 const REPO = "myfonzins1334-ui/smart-ks";
-const FALLBACK_VERSION = "2.0.4";
+const FALLBACK_VERSION = "2.0.5";
 const DEFAULT_NOTES =
   "MacBook & Desktop 60fps / 4K VideoToolbox hardware decode, zero-copy rendering, App Nap disabled & max-resolution priority.";
 

@@ -145,17 +145,18 @@ function createMpegtsConfig(useWorker: boolean) {
     fixAudioTimestampGap: true,
     liveBufferLatencyChasing: false, // Never forcibly seeks/jumps mid-playback
     liveSync: true,
-    liveSyncTargetLatency: 3.8, // Smooth jitter cushion preserves 50/60Hz frame cadence
-    liveSyncMaxLatency: 9.0,
-    liveSyncPlaybackRate: 1.015, // Gentle 1.5% catch-up with zero frame-pacing judder
+    liveSyncTargetLatency: 9.0, // Matches rolling IPTV burst buffer so rate stays locked at 1.0x
+    liveSyncMaxLatency: 18.0,
+    liveSyncPlaybackRate: 1.01, // Gentle 1% catch-up preserves native 60Hz/50Hz frame cadence
     autoCleanupSourceBuffer: true,
-    autoCleanupMaxBackwardDuration: 24,
-    autoCleanupMinBackwardDuration: 12,
+    autoCleanupMaxBackwardDuration: 28,
+    autoCleanupMinBackwardDuration: 14,
   };
 }
 
 function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeof Hls>[0]> {
   return {
+    autoStartLoad: false,
     enableWorker: !isSafariBrowser(),
     lowLatencyMode: false, // Standard IPTV HLS stability: prevents 404/underrun micro-stutters
     startFragPrefetch: true, // Fast channel start without sacrificing stability
@@ -165,13 +166,13 @@ function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeo
       mode === "saver" ? 1_200_000 : mode === "max" ? 12_000_000 : 8_000_000,
     abrBandWidthFactor: 0.85,
     abrBandWidthUpFactor: 0.72,
-    maxBufferLength: 20,
-    maxMaxBufferLength: 40,
+    maxBufferLength: 24,
+    maxMaxBufferLength: 48,
     maxBufferSize: 100 * 1000 * 1000, // 100 MB buffer handles 4K / 60fps streams without truncation
     backBufferLength: 10,
-    liveSyncDurationCount: 3, // Broadcast-stable live cushion
-    liveMaxLatencyDurationCount: 8,
-    maxLiveSyncPlaybackRate: 1.02, // Clean 60Hz VSync lock without micro-judder
+    liveSyncDurationCount: 4, // Safe live cushion behind long 10s IPTV segments
+    liveMaxLatencyDurationCount: 9,
+    maxLiveSyncPlaybackRate: 1.01, // Clean 60Hz VSync lock without micro-judder
     highBufferWatchdogPeriod: 2,
     maxBufferHole: 1.2, // Steps cleanly over IPTV PTS timestamp gaps
     maxStarvationDelay: 4,
@@ -184,6 +185,30 @@ function createHlsConfig(mode: QualityMode): Partial<ConstructorParameters<typeo
     fragLoadingMaxRetry: 4,
     manifestLoadingMaxRetry: 2,
   };
+}
+
+function startHlsAtSafeBoundary(
+  instance: Hls,
+  levels: Array<{
+    details?: {
+      live?: boolean;
+      averagetargetduration?: number;
+      targetduration?: number;
+      fragments?: Array<{ start: number }>;
+    } | null;
+  }>,
+  chosenLevelIdx: number
+) {
+  const lvl = levels[chosenLevelIdx >= 0 ? chosenLevelIdx : 0];
+  const details = lvl?.details;
+  const frags = details?.fragments;
+  const segDur = details?.averagetargetduration || details?.targetduration || 0;
+  let startPos = -1;
+  if (details?.live && frags && frags.length >= 4 && segDur >= 6) {
+    // Align to the start of a complete ~30s-behind segment so 10s chunks buffer fully before play
+    startPos = frags[Math.max(0, frags.length - 4)].start;
+  }
+  instance.startLoad(startPos);
 }
 
 /**
@@ -299,9 +324,14 @@ export function VideoPlayer({
     const rawBackups = backupUrls ?? [];
     const backups =
       derivedHls && !rawBackups.includes(derivedHls) ? [...rawBackups, derivedHls] : rawBackups;
+    const isDesktopApp =
+      typeof window !== "undefined" && Boolean(window.smartKsDesktop?.proxyBaseUrl);
     if (streamFormat === "auto" && looksLikeRawMpegTs(url)) {
-      // On Chromium/Electron/Smart TV, HLS (.m3u8) has per-segment retry & PTS hole recovery,
-      // making Xtream live TV dramatically more stable than unbroken raw .ts TCP streams.
+      if (isDesktopApp) {
+        // Desktop Home-IP: raw .ts starts in <1s with a 13s burst buffer and zero segment-edge stalls
+        return Array.from(new Set([url, ...backups].filter(Boolean)));
+      }
+      // HTTPS Web Browser: prefer segment-aligned HLS (.m3u8) first to avoid cloud proxy 300s TS cuts
       const hlsMirror = backups.find((u) => u.toLowerCase().includes(".m3u8"));
       if (hlsMirror) {
         return Array.from(new Set([hlsMirror, url, ...backups].filter(Boolean)));
@@ -593,7 +623,8 @@ export function VideoPlayer({
             hls = fallbackHls;
             fallbackHls.loadSource(streamUrl);
             fallbackHls.attachMedia(video);
-            fallbackHls.on(Hls.Events.MANIFEST_PARSED, () => {
+            fallbackHls.on(Hls.Events.MANIFEST_PARSED, (_ev, d) => {
+              startHlsAtSafeBoundary(fallbackHls, d.levels, -1);
               video.play().catch(() => {});
               scheduleFpsProbe();
             });
@@ -625,6 +656,7 @@ export function VideoPlayer({
               instance.startLevel = optimal;
               instance.nextLevel = optimal;
             }
+            startHlsAtSafeBoundary(instance, data.levels, optimal);
             video.play().catch(() => {});
             scheduleFpsProbe();
           });

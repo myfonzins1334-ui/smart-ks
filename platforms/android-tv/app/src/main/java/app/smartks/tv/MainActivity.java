@@ -65,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20004;
-    private static final String CURRENT_VERSION_NAME = "2.0.4";
+    private static final int CURRENT_VERSION_CODE = 20005;
+    private static final String CURRENT_VERSION_NAME = "2.0.5";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -596,9 +596,9 @@ public final class MainActivity extends AppCompatActivity {
                                 | DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
                 );
 
-        // Broadcast-stable live IPTV buffer (fast 1.2s start, 4s-15s cushion = zero micro-stutters even on 4K/1GB RAM)
+        // Broadcast-stable live IPTV buffer (1.5s start, 4s-25s cushion = zero stutters on rolling bursts & 4K)
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(4000, 15000, 1200, 2500)
+                .setBufferDurationsMs(4000, 25000, 1500, 3000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build();
 
@@ -989,11 +989,11 @@ public final class MainActivity extends AppCompatActivity {
                 .setUri(streamUrl)
                 .setLiveConfiguration(
                         new MediaItem.LiveConfiguration.Builder()
-                                .setTargetOffsetMs(3000)
-                                .setMinOffsetMs(1500)
-                                .setMaxOffsetMs(7000)
-                                .setMinPlaybackSpeed(0.98f)
-                                .setMaxPlaybackSpeed(1.04f)
+                                .setTargetOffsetMs(7500)
+                                .setMinOffsetMs(3500)
+                                .setMaxOffsetMs(15000)
+                                .setMinPlaybackSpeed(0.99f)
+                                .setMaxPlaybackSpeed(1.01f)
                                 .build()
                 )
                 .build();
