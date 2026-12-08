@@ -30,7 +30,7 @@ const MAC_KEY = "smartks_mac_address";
 const LITE_KEY = "smartks_lite_mode";
 const AUTO_UPDATE_KEY = "smartks_auto_update";
 const AUTO_SKIP_KEY = "smartks_auto_skip";
-const WEB_VERSION = "1.4.0";
+const WEB_VERSION = "1.5.0";
 const PAGE_SIZE = 60;
 
 interface DesktopBridge {
@@ -81,7 +81,7 @@ export default function TVPlayerPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [showMacOverlay, setShowMacOverlay] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [origin, setOrigin] = useState("https://smart-ks-b7us.vercel.app");
+  const [origin, setOrigin] = useState("https://smart-ks.vercel.app");
   const lastPlaylistStampRef = useRef<string>("");
 
   const loadPlaylist = useCallback(async (pl: PlaylistConfig) => {
