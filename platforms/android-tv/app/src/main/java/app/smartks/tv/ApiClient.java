@@ -1,5 +1,6 @@
 package app.smartks.tv;
 
+import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.BufferedReader;
@@ -68,8 +69,8 @@ public final class ApiClient {
         String apkUrl = downloads != null ? downloads.optString("android", "") : "";
         String notes = res.optString("notes", "Ultra-low latency streaming & performance improvements.");
         return new VersionInfo(
-                res.optString("version", "2.0.6"),
-                res.optInt("versionCode", 20006),
+                res.optString("version", "2.0.7"),
+                res.optInt("versionCode", 20007),
                 apkUrl,
                 notes
         );
@@ -82,7 +83,7 @@ public final class ApiClient {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(10000);
             conn.setReadTimeout(25000);
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.6");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.7");
             int code = conn.getResponseCode();
             if (code >= 300 && code < 400) {
                 String loc = conn.getHeaderField("Location");
@@ -143,10 +144,17 @@ public final class ApiClient {
     public static PlaylistResult fetchParsedPlaylist(JSONObject playlistConfig) throws Exception {
         String sourceType = playlistConfig.optString("sourceType", "m3u_url");
 
-        // 1. Direct M3U text stored inline
+        // 1. Direct M3U text stored inline (supports gzip-compressed "gz:" uploads from /mylist)
         if ("m3u_text".equals(sourceType)) {
             String text = playlistConfig.optString("m3uText", "");
             if (!text.trim().isEmpty()) {
+                if (text.startsWith("gz:")) {
+                    byte[] compressed = Base64.decode(text.substring(3).trim(), Base64.DEFAULT);
+                    try (GZIPInputStream gis = new GZIPInputStream(new java.io.ByteArrayInputStream(compressed));
+                         BufferedReader br = new BufferedReader(new InputStreamReader(gis, StandardCharsets.UTF_8), 32768)) {
+                        return M3uParser.parse(br, 25000);
+                    }
+                }
                 return M3uParser.parseString(text, 25000);
             }
         }
@@ -338,7 +346,7 @@ public final class ApiClient {
             conn.setConnectTimeout(8000);
             conn.setReadTimeout(15000);
             conn.setRequestProperty("Accept", "application/json");
-            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.6");
+            conn.setRequestProperty("User-Agent", "SmartKS-Android/2.0.7");
 
             if (jsonBody != null) {
                 conn.setDoOutput(true);

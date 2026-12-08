@@ -636,7 +636,17 @@ function fetchTextDirect(targetUrl, hops = 0) {
           total += c.length;
           if (total <= 30 * 1024 * 1024) chunks.push(c);
         });
-        res.on("end", () => resolve(Buffer.concat(chunks).toString("utf-8")));
+        res.on("end", () => {
+          let rawBuf = Buffer.concat(chunks);
+          const enc = String(res.headers["content-encoding"] || "").toLowerCase();
+          try {
+            if (enc.includes("gzip")) rawBuf = zlib.gunzipSync(rawBuf);
+            else if (enc.includes("deflate")) rawBuf = zlib.inflateSync(rawBuf);
+          } catch {
+            // Keep raw buffer if decompression fails
+          }
+          resolve(rawBuf.toString("utf-8"));
+        });
         res.on("error", reject);
       }
     );

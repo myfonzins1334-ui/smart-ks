@@ -10,7 +10,12 @@ import {
   type StreamFormatMode,
 } from "@/components/VideoPlayer";
 import { Logo } from "@/components/Logo";
-import { buildXtreamM3UUrl, parseM3UText } from "@/lib/m3u";
+import {
+  buildXtreamM3UUrl,
+  decompressM3uTextBrowser,
+  normalizeInputHttpUrl,
+  parseM3UText,
+} from "@/lib/m3u";
 import { PUBLIC_PACKS } from "@/lib/publicPacks";
 import { Channel, ContentKind, PlaylistConfig } from "@/lib/types";
 import {
@@ -39,7 +44,7 @@ const AUTO_SKIP_KEY = "smartks_auto_skip";
 const QUALITY_KEY = "smartks_quality_mode";
 const STREAM_FORMAT_KEY = "smartks_stream_format";
 const ASPECT_KEY = "smartks_aspect_mode";
-const WEB_VERSION = "2.0.6";
+const WEB_VERSION = "2.0.7";
 const PAGE_SIZE = 60;
 
 function compareSemver(a: string, b: string): number {
@@ -162,12 +167,21 @@ export default function TVPlayerPage() {
       // Keeps M3U download + live stream 100% on the user's single home IP (zero cloud IP mismatch!)
       let parsedLocally: ReturnType<typeof parseM3UText> | null = null;
       if (pl.sourceType === "m3u_text" && pl.m3uText?.trim()) {
-        parsedLocally = parseM3UText(pl.m3uText, 25000);
+        try {
+          const decodedText = await decompressM3uTextBrowser(pl.m3uText);
+          parsedLocally = parseM3UText(decodedText, 25000);
+        } catch {
+          // Fall back to /api/m3u decompression on older TV browsers without DecompressionStream
+        }
       } else if (typeof window !== "undefined" && window.smartKsDesktop?.fetchM3u) {
         const directUrl =
           pl.sourceType === "xtream"
-            ? buildXtreamM3UUrl(pl.xtreamHost ?? "", pl.xtreamUser ?? "", pl.xtreamPass ?? "")
-            : pl.m3uUrl?.trim() ?? "";
+            ? buildXtreamM3UUrl(
+                normalizeInputHttpUrl(pl.xtreamHost ?? ""),
+                pl.xtreamUser ?? "",
+                pl.xtreamPass ?? ""
+              )
+            : normalizeInputHttpUrl(pl.m3uUrl ?? "");
         if (/^https?:\/\//i.test(directUrl)) {
           try {
             const rawM3U = await window.smartKsDesktop.fetchM3u(directUrl);
@@ -557,7 +571,7 @@ export default function TVPlayerPage() {
   // Real-time MAC sync across all states (Prompt, Public, and Private) — never stops after 5 min!
   useEffect(() => {
     if (!macAddress) return;
-    const pollMs = playlists.length === 0 ? 5000 : 30000;
+    const pollMs = playlists.length === 0 ? 5000 : 10000;
     const interval = setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void refreshFromServer(macAddress, false);
@@ -1005,24 +1019,43 @@ export default function TVPlayerPage() {
           )}
 
           <div className="flex flex-col gap-3 pt-2">
-            <button
-              type="button"
-              autoFocus
-              onClick={() => void registerAllPublicChannels()}
-              className="w-full rounded-xl bg-white px-5 py-3.5 text-[14px] font-medium text-black transition hover:bg-zinc-200 focus:outline-none focus:ring-2 focus:ring-white/60"
-            >
-              Yes — Register 5,000+ Free Channels
-            </button>
-
-            <button
-              type="button"
-              onClick={enterPrivateMode}
-              className="w-full rounded-xl border border-white/[0.14] bg-white/[0.03] px-5 py-3.5 text-[14px] font-medium text-zinc-100 transition hover:border-white/30 hover:bg-white/[0.07] focus:outline-none focus:ring-2 focus:ring-white/60"
-            >
-              {playlists.length > 0
-                ? "No — Open My Private M3U Channels"
-                : "No — Go Directly to My M3U (MAC Address)"}
-            </button>
+            {playlists.length > 0 ? (
+              <>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={enterPrivateMode}
+                  className="w-full rounded-xl bg-white px-5 py-3.5 text-[14px] font-medium text-black transition hover:bg-zinc-200 focus:outline-none focus:ring-2 focus:ring-white/60"
+                >
+                  No — Open My Private M3U Channels
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void registerAllPublicChannels()}
+                  className="w-full rounded-xl border border-white/[0.14] bg-white/[0.03] px-5 py-3.5 text-[14px] font-medium text-zinc-100 transition hover:border-white/30 hover:bg-white/[0.07] focus:outline-none focus:ring-2 focus:ring-white/60"
+                >
+                  Yes — Register 5,000+ Free Channels
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={() => void registerAllPublicChannels()}
+                  className="w-full rounded-xl bg-white px-5 py-3.5 text-[14px] font-medium text-black transition hover:bg-zinc-200 focus:outline-none focus:ring-2 focus:ring-white/60"
+                >
+                  Yes — Register 5,000+ Free Channels
+                </button>
+                <button
+                  type="button"
+                  onClick={enterPrivateMode}
+                  className="w-full rounded-xl border border-white/[0.14] bg-white/[0.03] px-5 py-3.5 text-[14px] font-medium text-zinc-100 transition hover:border-white/30 hover:bg-white/[0.07] focus:outline-none focus:ring-2 focus:ring-white/60"
+                >
+                  No — Go Directly to My M3U (MAC Address)
+                </button>
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -1372,8 +1405,17 @@ export default function TVPlayerPage() {
               </div>
 
               {loadError && (
-                <div className="rounded-xl border border-rose-500/25 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] text-rose-300">
-                  {loadError}
+                <div className="rounded-xl border border-rose-500/25 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] text-rose-300 space-y-2">
+                  <div>{loadError}</div>
+                  {!isAppMode && /(511|512|458|459|proxy)/i.test(loadError) && (
+                    <Link
+                      href="/downloads"
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 transition"
+                    >
+                      <Download className="h-3 w-3" />
+                      Download Desktop / Android App
+                    </Link>
+                  )}
                 </div>
               )}
 

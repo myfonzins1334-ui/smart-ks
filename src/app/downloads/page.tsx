@@ -39,6 +39,14 @@ export default function DownloadsPage() {
   const [os, setOs] = useState<"macos" | "windows" | "android" | "other">("other");
   const [releaseTag, setReleaseTag] = useState<string | null>(null);
   const [assets, setAssets] = useState<ReleaseAsset[]>([]);
+  const [serverDownloads, setServerDownloads] = useState<{
+    android?: string | null;
+    windows?: string | null;
+    macos_arm64?: string | null;
+    macos_x64?: string | null;
+    samsung?: string | null;
+    lg?: string | null;
+  }>({});
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [installedPwa, setInstalledPwa] = useState(false);
 
@@ -49,6 +57,22 @@ export default function DownloadsPage() {
     };
     window.addEventListener("beforeinstallprompt", onBeforeInstall);
 
+    // 1. Reliable cached server /api/version (never fails on GitHub browser IP rate limits)
+    fetch("/api/version")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((ver) => {
+        if (ver?.tag) setReleaseTag(ver.tag);
+        if (ver?.downloads) setServerDownloads(ver.downloads);
+      })
+      .catch(() => {})
+      .finally(() => {
+        const ua = navigator.userAgent.toLowerCase();
+        if (ua.includes("android")) setOs("android");
+        else if (ua.includes("mac")) setOs("macos");
+        else if (ua.includes("win")) setOs("windows");
+      });
+
+    // 2. Optional live size hydration from GitHub Releases API
     fetch(`https://api.github.com/repos/${REPO}/releases?per_page=5`)
       .then((r) => (r.ok ? r.json() : null))
       .then((list) => {
@@ -63,13 +87,7 @@ export default function DownloadsPage() {
           setAssets(merged);
         }
       })
-      .catch(() => {})
-      .finally(() => {
-        const ua = navigator.userAgent.toLowerCase();
-        if (ua.includes("android")) setOs("android");
-        else if (ua.includes("mac")) setOs("macos");
-        else if (ua.includes("win")) setOs("windows");
-      });
+      .catch(() => {});
 
     return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
   }, []);
@@ -88,6 +106,13 @@ export default function DownloadsPage() {
   const winSetupAsset = findAsset((n) => n.endsWith(".exe"));
   const samsungAsset = findAsset((n) => n.includes("samsung") && n.endsWith(".zip"));
   const lgAsset = findAsset((n) => n.includes("lg") && n.endsWith(".zip"));
+
+  const androidHref = androidApkAsset?.browser_download_url || serverDownloads.android || `${RELEASES_BASE}/latest`;
+  const macArmHref = macArmAsset?.browser_download_url || serverDownloads.macos_arm64 || `${RELEASES_BASE}/latest`;
+  const macIntelHref = macIntelAsset?.browser_download_url || serverDownloads.macos_x64 || null;
+  const winHref = winSetupAsset?.browser_download_url || serverDownloads.windows || `${RELEASES_BASE}/latest`;
+  const samsungHref = samsungAsset?.browser_download_url || serverDownloads.samsung || `${RELEASES_BASE}/latest`;
+  const lgHref = lgAsset?.browser_download_url || serverDownloads.lg || `${RELEASES_BASE}/latest`;
 
   async function handleInstallPwa() {
     if (!installPrompt) return;
@@ -168,7 +193,7 @@ export default function DownloadsPage() {
 
               <div className="flex flex-wrap gap-2.5 shrink-0">
                 <a
-                  href={androidApkAsset?.browser_download_url || `${RELEASES_BASE}/latest`}
+                  href={androidHref}
                   className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-3 text-[13px] font-medium text-black transition hover:bg-zinc-200"
                 >
                   <Download className="h-4 w-4" />
@@ -231,7 +256,7 @@ export default function DownloadsPage() {
 
               <div className="mt-6 flex flex-wrap gap-2.5">
                 <a
-                  href={macArmAsset?.browser_download_url || `${RELEASES_BASE}/latest`}
+                  href={macArmHref}
                   className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200"
                 >
                   <Download className="h-4 w-4" />
@@ -240,9 +265,9 @@ export default function DownloadsPage() {
                     <span className="text-[11px] text-zinc-600">{formatBytes(macArmAsset.size)}</span>
                   ) : null}
                 </a>
-                {macIntelAsset && macIntelAsset.name !== macArmAsset?.name && (
+                {macIntelHref && macIntelHref !== macArmHref && (
                   <a
-                    href={macIntelAsset.browser_download_url}
+                    href={macIntelHref}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.03] px-3.5 py-2.5 text-[13px] font-medium text-zinc-200 transition hover:bg-white/[0.07]"
                   >
                     Intel (.dmg)
@@ -283,7 +308,7 @@ export default function DownloadsPage() {
 
               <div className="mt-6 flex flex-wrap gap-2.5">
                 <a
-                  href={winSetupAsset?.browser_download_url || `${RELEASES_BASE}/latest`}
+                  href={winHref}
                   className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-[13px] font-medium text-black transition hover:bg-zinc-200"
                 >
                   <Download className="h-4 w-4" />
@@ -316,7 +341,7 @@ export default function DownloadsPage() {
                 </div>
               </div>
               <a
-                href={samsungAsset?.browser_download_url || `${RELEASES_BASE}/latest`}
+                href={samsungHref}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 py-2 text-[12px] font-medium text-white hover:bg-white/[0.09] transition shrink-0 self-start sm:self-center"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -336,7 +361,7 @@ export default function DownloadsPage() {
                 </div>
               </div>
               <a
-                href={lgAsset?.browser_download_url || `${RELEASES_BASE}/latest`}
+                href={lgHref}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.04] px-4 py-2 text-[12px] font-medium text-white hover:bg-white/[0.09] transition shrink-0 self-start sm:self-center"
               >
                 <Download className="h-3.5 w-3.5" />

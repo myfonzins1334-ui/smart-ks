@@ -7,6 +7,29 @@ function isSeparatorTitle(name: string): boolean {
   return /^[\s=\-*#•·_+~<>|]{3,}.*[\s=\-*#•·_+~<>|]{3,}$/.test(t);
 }
 
+export function normalizeInputHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export async function decompressM3uTextBrowser(rawText: string): Promise<string> {
+  if (!rawText.startsWith("gz:")) return rawText;
+  if (typeof DecompressionStream === "undefined" || typeof atob !== "function") {
+    throw new Error("Compressed playlist requires /api/m3u server decompression.");
+  }
+  const b64 = rawText.slice(3).trim();
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  const stream = new Response(bytes).body?.pipeThrough(new DecompressionStream("gzip"));
+  if (!stream) throw new Error("Failed to open gzip stream.");
+  return await new Response(stream).text();
+}
+
 export function normalizeXtreamLiveUrl(rawUrl: string): string {
   try {
     const u = new URL(rawUrl);

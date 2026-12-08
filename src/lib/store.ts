@@ -109,6 +109,10 @@ function isMacLike(input: string): boolean {
   return input.replace(/[^a-fA-F0-9]/g, "").length === 12;
 }
 
+export function isValidMacInput(input: string): boolean {
+  return isMacLike(input.trim());
+}
+
 function generateMacAddress(): string {
   const b1 = crypto.randomInt(0, 256).toString(16).padStart(2, "0");
   const b2 = crypto.randomInt(0, 256).toString(16).padStart(2, "0");
@@ -273,9 +277,17 @@ export async function savePlaylistForDevice(
   playlist: Omit<PlaylistConfig, "id" | "updatedAt">,
   pin?: string
 ): Promise<{ ok: true; device: DeviceRecord } | { ok: false; error: string; status: number }> {
-  let device = await getDeviceByCodeOrId(target);
+  const trimmedTarget = target.trim();
+  let device = await getDeviceByCodeOrId(trimmedTarget);
   if (!device) {
-    device = await createOrGetDevice(target);
+    if (!isMacLike(trimmedTarget)) {
+      return {
+        ok: false,
+        error: "Invalid MAC address. Enter all 12 hex characters (e.g. 54:4b:53:xx:xx:xx).",
+        status: 400,
+      };
+    }
+    device = await createOrGetDevice(trimmedTarget);
   }
 
   if (device.pinHash) {

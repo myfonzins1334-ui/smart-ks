@@ -65,8 +65,8 @@ public final class MainActivity extends AppCompatActivity {
     private static final String KEY_QUALITY = "quality_mode";
     private static final String KEY_STREAM_FORMAT = "stream_format";
     private static final String KEY_ASPECT_MODE = "aspect_mode";
-    private static final int CURRENT_VERSION_CODE = 20006;
-    private static final String CURRENT_VERSION_NAME = "2.0.6";
+    private static final int CURRENT_VERSION_CODE = 20007;
+    private static final String CURRENT_VERSION_NAME = "2.0.7";
     private static final String[] PUBLIC_PACK_IDS = {
             "albanian", "sports", "movies", "news", "music", "de", "uk", "us", "it", "tr", "fr", "ch"
     };
@@ -179,7 +179,7 @@ public final class MainActivity extends AppCompatActivity {
         public void run() {
             if (!pollingActive) return;
             checkServerPlaylist(false);
-            long nextDelay = (cachedPrivatePlaylist == null) ? 6000L : 25000L;
+            long nextDelay = (cachedPrivatePlaylist == null) ? 6000L : 10000L;
             mainHandler.postDelayed(this, nextDelay);
         }
     };
@@ -651,7 +651,8 @@ public final class MainActivity extends AppCompatActivity {
                     }
                     cause = cause.getCause();
                 }
-                boolean isHardHttpReject = (httpCode == 401 || httpCode == 403 || httpCode == 404
+                boolean isTransientZap458 = (httpCode == 458 && currentReconnectAttempt == 0);
+                boolean isHardHttpReject = !isTransientZap458 && (httpCode == 401 || httpCode == 403 || httpCode == 404
                         || httpCode == 405 || httpCode == 458 || httpCode == 459
                         || httpCode == 511 || httpCode == 512 || httpCode == 551);
 
@@ -661,11 +662,15 @@ public final class MainActivity extends AppCompatActivity {
                             ? ch.backupUrls.get(currentBackupAttempt)
                             : ch.url;
 
-                    // Skip slow reconnects on hard HTTP rejects (458/459 connection lock, 401/403/404)
-                    if (!isHardHttpReject && currentReconnectAttempt < 3) {
+                    // Grace retry once (750ms) on transient HTTP 458 while previous zap socket closes,
+                    // or standard backoff for network drops; skip retries on hard HTTP rejects.
+                    int maxReconnects = isTransientZap458 ? 1 : (isHardHttpReject ? 0 : 3);
+                    if (currentReconnectAttempt < maxReconnects) {
                         currentReconnectAttempt++;
-                        long backoffMs = currentReconnectAttempt * 1000L;
-                        tvPlayerStatus.setText("Reconnecting (" + currentReconnectAttempt + "/3)...");
+                        long backoffMs = isTransientZap458 ? 750L : (currentReconnectAttempt * 1000L);
+                        tvPlayerStatus.setText(isTransientZap458
+                                ? "Waiting for previous stream slot..."
+                                : ("Reconnecting (" + currentReconnectAttempt + "/" + maxReconnects + ")..."));
                         showBannerTemporary();
                         mainHandler.postDelayed(() -> startExoPlayback(ch, activeUrl), backoffMs);
                         return;
@@ -715,6 +720,15 @@ public final class MainActivity extends AppCompatActivity {
                         // Do not hijack Public TV session with a pre-existing playlist
                         lastPlaylistStamp = initialPlaylistStamp;
                     }
+                    mainHandler.post(() -> {
+                        Button btnNo = findViewById(R.id.btnStartupNo);
+                        if (btnNo != null) {
+                            btnNo.setText("No — Open My Private M3U Channels");
+                            if (startupPromptScreen.getVisibility() == View.VISIBLE) {
+                                btnNo.requestFocus();
+                            }
+                        }
+                    });
                 }
             } catch (Exception ignored) {
                 // Will retry when user enters private M3U mode

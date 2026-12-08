@@ -1,8 +1,20 @@
+import zlib from "node:zlib";
 import { NextRequest, NextResponse } from "next/server";
-import { buildXtreamM3UUrl, parseM3UText, upgradeM3uPlaylistUrl } from "@/lib/m3u";
+import {
+  buildXtreamM3UUrl,
+  normalizeInputHttpUrl,
+  parseM3UText,
+  upgradeM3uPlaylistUrl,
+} from "@/lib/m3u";
 import { PlaylistSourceType } from "@/lib/types";
 
 export const maxDuration = 60;
+
+function decodeM3uPayload(raw: string): string {
+  if (!raw.startsWith("gz:")) return raw;
+  const buf = Buffer.from(raw.slice(3).trim(), "base64");
+  return zlib.gunzipSync(buf).toString("utf-8");
+}
 
 interface ParseRequestBody {
   sourceType: PlaylistSourceType;
@@ -74,12 +86,16 @@ export async function POST(req: NextRequest) {
     let rawM3U = "";
 
     if (body.sourceType === "m3u_text") {
-      rawM3U = body.m3uText ?? "";
+      rawM3U = decodeM3uPayload(body.m3uText ?? "");
     } else {
       const targetUrl =
         body.sourceType === "xtream"
-          ? buildXtreamM3UUrl(body.xtreamHost ?? "", body.xtreamUser ?? "", body.xtreamPass ?? "")
-          : body.m3uUrl?.trim() ?? "";
+          ? buildXtreamM3UUrl(
+              normalizeInputHttpUrl(body.xtreamHost ?? ""),
+              body.xtreamUser ?? "",
+              body.xtreamPass ?? ""
+            )
+          : normalizeInputHttpUrl(body.m3uUrl ?? "");
 
       if (!/^https?:\/\//i.test(targetUrl)) {
         return NextResponse.json({ error: "Invalid M3U / M3U Plus URL." }, { status: 400 });

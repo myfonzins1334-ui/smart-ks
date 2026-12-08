@@ -547,7 +547,7 @@ export function VideoPlayer({
             : `Provider rejected stream (HTTP ${lastHttpErrorCode}: invalid/expired credentials, unsupported stream URL format, or panel IP/connection lock). Verify credentials or close other active devices.`;
         } else if (lastHttpErrorCode === 458 || lastHttpErrorCode === 459) {
           errorMsg = isWebBrowser && isHttpTarget
-            ? `Provider rejected stream (HTTP ${lastHttpErrorCode}: cloud IP / max active connections or ISP lock). Close other devices or open Smart KS Desktop / Android app.`
+            ? `Provider rejected stream (HTTP ${lastHttpErrorCode}: max active connections or ISP/IP lock). Close other devices or open Smart KS Desktop / Android app.`
             : `Provider rejected stream (HTTP ${lastHttpErrorCode}: max connections active or ISP/IP lock). Close other devices and retry.`;
         } else if (
           lastHttpErrorCode === 401 ||
@@ -579,6 +579,9 @@ export function VideoPlayer({
         return;
       }
 
+      if (attempt === 0) {
+        lastHttpErrorCode = 0;
+      }
       const rawTarget = candidates[idx];
       if (idx > 0 && attempt === 0) {
         setStatusForUrl((prev) => ({
@@ -589,23 +592,33 @@ export function VideoPlayer({
         }));
       }
 
-      // If provider returned an explicit auth/limit/shield code, skip redundant slow retries and fail over fast!
+      // Single 750ms grace retry on transient HTTP 458 (fast channel zap on max_connections=1 lines);
+      // fail over fast on all other explicit provider/shield/auth codes.
       const handleStreamDrop = () => {
         if (cancelled) return;
-        const isHardReject = [401, 403, 404, 405, 458, 459, 511, 512, 551].includes(lastHttpErrorCode);
-        if ([401, 403, 458, 459, 511].includes(lastHttpErrorCode)) {
+        const isTransientZapLock = lastHttpErrorCode === 458 && attempt === 0;
+        const isHardReject =
+          !isTransientZapLock &&
+          [401, 403, 404, 405, 458, 459, 511, 512, 551].includes(lastHttpErrorCode);
+        if (!isTransientZapLock && [401, 403, 458, 459, 511].includes(lastHttpErrorCode)) {
           lockedHosts.add(getHostKey(rawTarget));
         }
-        const maxRetries = isHardReject ? 0 : 2;
+        const maxRetries = isTransientZapLock ? 1 : isHardReject ? 0 : 2;
         if (attempt < maxRetries) {
           const nextAttempt = attempt + 1;
           setStatusForUrl((prev) => ({
             ...prev,
             key: url,
             error: null,
-            notice: `Reconnecting stream (${nextAttempt}/${maxRetries})...`,
+            notice:
+              lastHttpErrorCode === 458
+                ? "Waiting for previous stream slot to close..."
+                : `Reconnecting stream (${nextAttempt}/${maxRetries})...`,
           }));
-          retryTimer = setTimeout(() => tryCandidate(idx, nextAttempt), nextAttempt * 900);
+          retryTimer = setTimeout(
+            () => tryCandidate(idx, nextAttempt),
+            lastHttpErrorCode === 458 ? 750 : nextAttempt * 900
+          );
         } else {
           retryTimer = setTimeout(() => tryCandidate(idx + 1, 0), isHardReject ? 350 : 200);
         }
@@ -618,7 +631,8 @@ export function VideoPlayer({
         let lastMediaRecoverAt = 0;
         let mediaRecoverCount = 0;
         const lower = rawTarget.toLowerCase().split("?")[0];
-        const isDirectFile = /\.(mp4|mkv|webm|mov|m4v)$/.test(lower);
+        const isVodPath = /\/(movie|series)\//i.test(lower) && !lower.endsWith(".m3u8");
+        const isDirectFile = /\.(mp4|mkv|webm|mov|m4v|avi|flv)$/.test(lower) || isVodPath;
 
         const captureHlsHttpCode = (data: unknown) => {
           const respCode = (data as { response?: { code?: number } }).response?.code;
@@ -637,25 +651,7 @@ export function VideoPlayer({
         }
 
         if (looksLikeRawMpegTs(rawTarget)) {
-          void startMpegTs(streamUrl, () => {
-            if (cancelled || !Hls.isSupported()) {
-              handleStreamDrop();
-              return;
-            }
-            const fallbackHls = new Hls(createHlsConfig(qualityMode));
-            hls = fallbackHls;
-            fallbackHls.loadSource(streamUrl);
-            fallbackHls.attachMedia(video);
-            fallbackHls.on(Hls.Events.MANIFEST_PARSED, (_ev, d) => {
-              startHlsAtSafeBoundary(fallbackHls, d.levels, -1);
-              video.play().catch(() => {});
-              scheduleFpsProbe();
-            });
-            fallbackHls.on(Hls.Events.ERROR, (_e, d) => {
-              captureHlsHttpCode(d);
-              if (d.fatal && !cancelled) handleStreamDrop();
-            });
-          });
+          void startMpegTs(streamUrl, handleStreamDrop);
           return;
         }
 
@@ -683,6 +679,27 @@ export function VideoPlayer({
             startHlsAtSafeBoundary(instance, data.levels, optimal);
             video.play().catch(() => {});
             scheduleFpsProbe();
+
+            let lastHlsTime = video.currentTime;
+            let hlsStuckTicks = 0;
+            if (stallInterval) clearInterval(stallInterval);
+            stallInterval = setInterval(() => {
+              if (cancelled || video.paused || video.ended || video.readyState >= 3) {
+                hlsStuckTicks = 0;
+                lastHlsTime = video.currentTime;
+                return;
+              }
+              if (Math.abs(video.currentTime - lastHlsTime) < 0.05) {
+                hlsStuckTicks += 1;
+                if (hlsStuckTicks >= 4) {
+                  hlsStuckTicks = 0;
+                  handleStreamDrop();
+                }
+              } else {
+                hlsStuckTicks = 0;
+                lastHlsTime = video.currentTime;
+              }
+            }, 3000);
           });
 
           instance.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { normalizeInputHttpUrl } from "@/lib/m3u";
 import { deletePlaylistsForDevice, savePlaylistForDevice } from "@/lib/store";
 import { PlaylistSourceType } from "@/lib/types";
 
@@ -27,7 +28,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (body.sourceType === "m3u_url" && !body.m3uUrl?.trim()) {
+    const normM3uUrl = normalizeInputHttpUrl(body.m3uUrl ?? "");
+    const normHost = normalizeInputHttpUrl(body.xtreamHost ?? "").replace(/\/+$/, "");
+    const normEpgUrl = normalizeInputHttpUrl(body.epgUrl ?? "");
+
+    if (body.sourceType === "m3u_url" && !normM3uUrl) {
       return NextResponse.json({ error: "Playlist URL is required." }, { status: 400 });
     }
     if (body.sourceType === "m3u_text" && !body.m3uText?.trim()) {
@@ -35,7 +40,7 @@ export async function POST(req: NextRequest) {
     }
     if (
       body.sourceType === "xtream" &&
-      (!body.xtreamHost?.trim() || !body.xtreamUser?.trim() || !body.xtreamPass?.trim())
+      (!normHost || !body.xtreamUser?.trim() || !body.xtreamPass?.trim())
     ) {
       return NextResponse.json(
         { error: "Xtream Host, Username, and Password are required." },
@@ -48,12 +53,12 @@ export async function POST(req: NextRequest) {
       {
         name: body.name?.trim() || "Main Playlist",
         sourceType: body.sourceType,
-        m3uUrl: body.m3uUrl?.trim(),
+        m3uUrl: normM3uUrl || undefined,
         m3uText: body.m3uText,
-        xtreamHost: body.xtreamHost?.trim(),
+        xtreamHost: normHost || undefined,
         xtreamUser: body.xtreamUser?.trim(),
         xtreamPass: body.xtreamPass?.trim(),
-        epgUrl: body.epgUrl?.trim(),
+        epgUrl: normEpgUrl || undefined,
         saveOnline: body.saveOnline ?? true,
         detectEpg: body.detectEpg ?? true,
       },

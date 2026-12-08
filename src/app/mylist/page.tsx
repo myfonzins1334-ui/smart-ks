@@ -1,8 +1,10 @@
 "use client";
 
 import { Suspense, useState } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Navbar } from "@/components/Navbar";
+import { normalizeInputHttpUrl } from "@/lib/m3u";
 import { PlaylistSourceType } from "@/lib/types";
 import { Check, AlertCircle, Lock, Trash2, Upload, Search } from "lucide-react";
 
@@ -31,17 +33,40 @@ function MyListForm() {
   const [deviceInfo, setDeviceInfo] = useState<string | null>(null);
   const [status, setStatus] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
+  async function compressTextForUpload(raw: string): Promise<string> {
+    if (typeof CompressionStream === "undefined") return raw;
+    try {
+      const encoded = new TextEncoder().encode(raw);
+      const stream = new Response(encoded).body?.pipeThrough(new CompressionStream("gzip"));
+      if (!stream) return raw;
+      const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+      let bin = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < buf.length; i += chunk) {
+        bin += String.fromCharCode(...buf.subarray(i, i + chunk));
+      }
+      return `gz:${btoa(bin)}`;
+    } catch {
+      return raw;
+    }
+  }
+
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     let text = await file.text();
-    if (text.length > 850_000) {
-      // Compact non-essential metadata comments so large M3U files stay inside cloud DB limits
+    if (text.length > 750_000) {
       text = text
         .split(/\r?\n/)
-        .map((l) => l.trim())
+        .map((l) => l.trim().replace(/\s+tvg-id=""/gi, ""))
         .filter((l) => l && !l.startsWith("#EXTVLCOPT:"))
         .join("\n");
+    }
+    if (text.length > 750_000) {
+      const gz = await compressTextForUpload(text);
+      if (gz.length < text.length) {
+        text = gz;
+      }
     }
     setM3uText(text);
     setSourceType("m3u_text");
@@ -54,14 +79,14 @@ function MyListForm() {
     try {
       const res = await fetch(`/api/pair?mac=${encodeURIComponent(target.trim())}`);
       if (!res.ok) {
-        setDeviceInfo("No active playlist found for this MAC yet.");
+        setDeviceInfo("MAC valid format — ready for first playlist send.");
       } else {
         const data = await res.json();
         const count = data.playlists?.length ?? 0;
         setDeviceInfo(
           count > 0
-            ? `Active · ${count} playlist saved (${data.macAddress})${data.hasPin ? " · PIN locked" : ""}`
-            : `Registered (${data.macAddress}) · No playlist uploaded yet`
+            ? `Active · ${count} playlist saved (${data.macAddress})${data.hasPin ? " · PIN required" : ""}`
+            : `Registered (${data.macAddress}) · No playlist uploaded yet${data.hasPin ? " · PIN required" : ""}`
         );
       }
     } catch {
@@ -74,18 +99,34 @@ function MyListForm() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setStatus(null);
-    if (!target.trim()) {
-      setStatus({ type: "error", text: "Enter your device MAC Address (e.g. 54:4b:53:xx:xx:xx)." });
-      return;
-    }
-
-    if (sourceType === "m3u_text" && m3uText.length > 900_000) {
+    const macHex = target.trim().replace(/[^a-fA-F0-9]/g, "");
+    if (!target.trim() || macHex.length !== 12) {
       setStatus({
         type: "error",
-        text: "Uploaded M3U file exceeds 900 KB limit for MAC sync. Send the M3U URL or Xtream Codes instead (supports 25,000+ channels!).",
+        text: "Enter a valid 12-character MAC Address (e.g. 54:4b:53:00:52:bd).",
       });
       return;
     }
+
+    if (sourceType === "m3u_text" && m3uText.length > 940_000) {
+      setStatus({
+        type: "error",
+        text: "Compressed M3U file still exceeds 940 KB limit for MAC sync. Send the M3U URL or Xtream Codes instead (supports 25,000+ channels!).",
+      });
+      return;
+    }
+
+    if (pin.trim() && pin.trim().length < 4) {
+      setStatus({
+        type: "error",
+        text: "PIN Lock must be at least 4 characters (or leave empty).",
+      });
+      return;
+    }
+
+    const preparedM3uUrl = normalizeInputHttpUrl(m3uUrl);
+    const preparedHost = normalizeInputHttpUrl(xtreamHost).replace(/\/+$/, "");
+    const preparedEpg = normalizeInputHttpUrl(epgUrl);
 
     setLoading(true);
     try {
@@ -96,12 +137,12 @@ function MyListForm() {
           target: target.trim(),
           name: "Main Playlist",
           sourceType,
-          m3uUrl,
+          m3uUrl: preparedM3uUrl,
           m3uText,
-          xtreamHost,
-          xtreamUser,
-          xtreamPass,
-          epgUrl,
+          xtreamHost: preparedHost,
+          xtreamUser: xtreamUser.trim(),
+          xtreamPass: xtreamPass.trim(),
+          epgUrl: preparedEpg,
           saveOnline,
           detectEpg,
           pin: pin.trim() || undefined,
@@ -238,10 +279,11 @@ function MyListForm() {
             </button>
           </div>
           <input
-            type="url"
+            type="text"
+            inputMode="url"
             value={m3uUrl}
             onChange={(e) => setM3uUrl(e.target.value)}
-            placeholder="https://example.com/playlist.m3u8"
+            placeholder="http://predator.digital:8080/get.php?..."
             className="w-full rounded-xl border border-white/[0.1] bg-[#050507] px-4 py-3 text-[13px] text-white placeholder:text-zinc-600 focus:border-white/30 focus:outline-none transition"
           />
         </div>
@@ -313,7 +355,8 @@ function MyListForm() {
             EPG URL <span className="text-zinc-500 font-normal">(optional)</span>
           </label>
           <input
-            type="url"
+            type="text"
+            inputMode="url"
             value={epgUrl}
             onChange={(e) => setEpgUrl(e.target.value)}
             placeholder="https://example.com/epg.xml"
@@ -373,6 +416,14 @@ function MyListForm() {
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
           )}
           <span>{status.text}</span>
+          {status.type === "success" && (
+            <Link
+              href="/tv"
+              className="ml-auto shrink-0 rounded-lg bg-emerald-400/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-400/25 transition"
+            >
+              Open Player
+            </Link>
+          )}
         </div>
       )}
 
